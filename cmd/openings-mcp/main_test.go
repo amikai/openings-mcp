@@ -141,6 +141,8 @@ func TestServerListsJobTools(t *testing.T) {
 		"apple_get_job_detail",
 		"cake_search_jobs",
 		"cake_get_job_detail",
+		"cerulean_search_jobs",
+		"cerulean_get_job_detail",
 		"tsmc_search_jobs",
 		"tsmc_get_job_detail",
 		"google_search_jobs",

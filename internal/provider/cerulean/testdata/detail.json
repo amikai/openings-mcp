@@ -1,0 +1,73 @@
+{
+  "job": {
+    "title": "Boutique Technical Advisor",
+    "slug": "audemars-piguet-boutique-technical-advisor-new-york-2026-12-01",
+    "url": "https://ceruleanjobs.com/jobs/audemars-piguet-boutique-technical-advisor-new-york-2026-12-01/",
+    "lang": "en",
+    "city": "New York",
+    "country": "USA",
+    "datePosted": "2026-12-01T23:33:58Z",
+    "paintingUrl": "https://ceruleanjobs.com/images/paintings/audemars-piguet-1.webp",
+    "paintings": {
+      "s256": "https://ceruleanjobs.com/images/paintings/256/audemars-piguet-1.webp",
+      "s512": "https://ceruleanjobs.com/images/paintings/512/audemars-piguet-1.webp",
+      "s768": "https://ceruleanjobs.com/images/paintings/768/audemars-piguet-1.webp",
+      "s1024": "https://ceruleanjobs.com/images/paintings/1024/audemars-piguet-1.webp"
+    },
+    "summary": "The Boutique Technical Advisor supports Audemars Piguet’s New York flagship by providing expert watch support, coordinating after-sales service, managing technical inventory…",
+    "pay": "$40–45/hour",
+    "brand": {
+      "slug": "audemars-piguet",
+      "name": "Audemars Piguet",
+      "url": "https://ceruleanjobs.com/careers/audemars-piguet/",
+      "logoUrl": "https://ceruleanjobs.com/images/logos/audemars-piguet.webp"
+    },
+    "region": "New York",
+    "employmentType": "full-time",
+    "seniorityLevel": "mid-level",
+    "industry": "watches-horology",
+    "department": "retail-operations"
+  },
+  "status": "open",
+  "canApply": true,
+  "description": "The Boutique Technical Advisor supports Audemars Piguet’s New York flagship by providing expert watch support, coordinating after-sales service, managing technical inventory, and contributing to sales and client relationships. This is a full-time role, with a salary range of $40.00–$45.00 per hour based on relevant skills and experience, and eligibility for a bonus.",
+  "responsibilities": [
+    "Serve as the boutique’s technical expert by inspecting watches, diagnosing issues, recommending repairs, and performing basic technical services, including bracelet adjustments, battery changes, time setting, and waterproofness and accuracy testing.",
+    "Coordinate and monitor after-sales service interventions in partnership with Customer Service Centers; review daily reports and ensure timely follow-up from intake through resolution.",
+    "Communicate proactively with clients about repair status, service recommendations, estimated completion timelines, and collection readiness.",
+    "Manage inventory of spare parts, straps, bracelets, tools, and technical accessories, including stock control, procurement, replenishment, physical counts, and discrepancy resolution.",
+    "Conduct final technical, aesthetic, and quality-control inspections to ensure timepieces and accessories, sizing requirements, and requested adjustments meet Audemars Piguet standards before client presentations and deliveries.",
+    "Use M3, UltraQuick, and CRM platforms to maintain accurate records, support service operations, coordinate customer engagement activities, and manage repair-related inventory.",
+    "Partner with the sales team to prepare timepieces, accessories, technical information, and presentation materials for client appointments, exceptional sales opportunities, and deliveries; support transaction processing and product recommendations.",
+    "Build and maintain client relationships through personalized service, client hospitality, participation in internal and external events, promotion of Audemars Piguet products and brand values, and contributions to boutique performance and CRM initiatives."
+  ],
+  "qualifications": [
+    "Watchmaker certification from WOSTEP, SAWTA, AWCI 21, or a similar organization is highly preferred.",
+    "Technical skills and related experience are required.",
+    "Expertise in new luxury watches and vintage watches, as well as a good general knowledge of the watchmaking industry.",
+    "Excellent written and verbal communication skills."
+  ],
+  "benefits": "Eligible for a bonus; competitive and comprehensive compensation and benefits package.",
+  "skills": [
+    "Watch inspection and diagnostics",
+    "Bracelet adjustment",
+    "Battery changes",
+    "Time setting",
+    "Waterproofness and accuracy testing",
+    "Watch repair recommendations",
+    "Inventory control, procurement, replenishment, and discrepancy resolution",
+    "Technical, aesthetic, and quality-control inspections",
+    "M3",
+    "UltraQuick",
+    "CRM platforms",
+    "Transaction processing",
+    "Product recommendations",
+    "Client communication and relationship management"
+  ],
+  "compensation": {
+    "min": 40,
+    "max": 45,
+    "currency": "USD",
+    "period": "hourly"
+  }
+}
