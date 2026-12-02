@@ -1,0 +1,374 @@
+# Client subset of https://ceruleanjobs.com/openapi.yaml
+openapi: 3.0.3
+info:
+  title: Cerulean Jobs
+  version: 2.4.0
+  description: Search and listing detail from https://ceruleanjobs.com/openapi.yaml. Credit Cerulean and
+    link each listing to its url.
+servers:
+- url: https://ceruleanjobs.com
+paths:
+  /api/search:
+    get:
+      summary: Search job listings
+      operationId: searchJobs
+      parameters:
+      - name: query
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 200
+      - name: location
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 200
+      - name: country
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 200
+      - name: brand
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 200
+      - name: employment-type
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: seniority-level
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: industry
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: department
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: similar
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 200
+      - name: slug
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 200
+      - name: site
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 48
+          default: 12
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 10000
+          default: 0
+      responses:
+        '200':
+          description: 'A page of results. Returned for every well-formed request,
+
+            including one that matches nothing.
+
+            '
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchResponse'
+        default:
+          description: The API returns an error code and message for a missing listing (404) or unavailable
+            service (503).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+  /api/jobs/{slug}:
+    get:
+      summary: One listing in full
+      operationId: getJob
+      parameters:
+      - name: slug
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: site
+        in: query
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The listing.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobDetail'
+        default:
+          description: The API returns an error code and message for a missing listing (404) or unavailable
+            service (503).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+components:
+  schemas:
+    SearchResponse:
+      type: object
+      required:
+      - results
+      - total
+      - hasMore
+      - limit
+      - offset
+      properties:
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/SearchResult'
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+        hasMore:
+          type: boolean
+        limit:
+          type: integer
+          format: int32
+        offset:
+          type: integer
+          format: int32
+        indexBuiltAt:
+          type: string
+          format: date-time
+        warnings:
+          type: array
+          items:
+            $ref: '#/components/schemas/Warning'
+    SearchResult:
+      type: object
+      required:
+      - title
+      - slug
+      - url
+      - city
+      - country
+      - brand
+      - region
+      - employmentType
+      - seniorityLevel
+      - industry
+      - department
+      properties:
+        title:
+          type: string
+        slug:
+          type: string
+        url:
+          type: string
+          format: uri
+        localizedUrl:
+          type: string
+          format: uri
+        lang:
+          type: string
+        description:
+          type: string
+          maxLength: 300
+        city:
+          type: string
+        country:
+          type: string
+        datePosted:
+          type: string
+          format: date-time
+        paintingUrl:
+          type: string
+          format: uri
+        paintings:
+          $ref: '#/components/schemas/Paintings'
+        summary:
+          type: string
+        pay:
+          type: string
+        brand:
+          $ref: '#/components/schemas/Brand'
+        region:
+          type: string
+        employmentType:
+          type: string
+        seniorityLevel:
+          type: string
+        industry:
+          type: string
+        department:
+          type: string
+    Brand:
+      type: object
+      required:
+      - slug
+      - name
+      - url
+      properties:
+        slug:
+          type: string
+        name:
+          type: string
+        url:
+          type: string
+        logoUrl:
+          type: string
+          format: uri
+    Paintings:
+      type: object
+      required:
+      - s256
+      - s512
+      - s768
+      - s1024
+      properties:
+        s256:
+          type: string
+          format: uri
+        s512:
+          type: string
+          format: uri
+        s768:
+          type: string
+          format: uri
+        s1024:
+          type: string
+          format: uri
+    Warning:
+      type: object
+      required:
+      - code
+      - message
+      properties:
+        code:
+          type: string
+        parameter:
+          type: string
+        message:
+          type: string
+        suggestions:
+          type: array
+          maxItems: 5
+          items:
+            type: string
+    JobDetail:
+      type: object
+      required:
+      - job
+      - status
+      - canApply
+      properties:
+        job:
+          $ref: '#/components/schemas/SearchResult'
+        status:
+          type: string
+        closedAt:
+          type: string
+          format: date-time
+        canApply:
+          type: boolean
+        description:
+          type: string
+        responsibilities:
+          type: array
+          items:
+            type: string
+        qualifications:
+          type: array
+          items:
+            type: string
+        experience:
+          type: string
+        education:
+          type: string
+        benefits:
+          type: string
+        skills:
+          type: array
+          items:
+            type: string
+        languages:
+          type: array
+          items:
+            type: string
+        compensation:
+          type: object
+          properties:
+            min:
+              type: number
+            max:
+              type: number
+            currency:
+              type: string
+            period:
+              type: string
+            text:
+              type: string
+        employerOverview:
+          type: string
+        culture:
+          type: string
+        address:
+          type: string
+        warnings:
+          type: array
+          items:
+            $ref: '#/components/schemas/ListingWarning'
+    ListingWarning:
+      type: object
+      required:
+      - code
+      - message
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+    ErrorBody:
+      type: object
+      required:
+      - error
+      properties:
+        error:
+          type: object
+          required:
+          - code
+          - message
+          properties:
+            code:
+              type: string
+            message:
+              type: string
