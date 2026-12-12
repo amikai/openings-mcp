@@ -13,6 +13,7 @@ import (
 	"github.com/peterbourgon/ff/v4"
 	"github.com/peterbourgon/ff/v4/ffhelp"
 
+	"github.com/amikai/openings-mcp/internal/cli"
 	"github.com/amikai/openings-mcp/internal/provider/linkedin"
 )
 
@@ -80,25 +81,17 @@ func run() int {
 	fmt.Printf("LinkedIn Jobs Report\nKeywords: %s\nFound %d jobs\n\n", *keywords, len(search.Jobs))
 	for i, job := range search.Jobs {
 		fmt.Printf("%d. [%s] %s\nURL: %s/jobs/view/%s\n", i+1, job.ID, job.Title, *baseURL, job.ID)
-		printKVs("Company", job.Company, "Location", job.Location, "Posted", job.PostedDate)
+		cli.PrintKVs("Company", job.Company, "Location", job.Location, "Posted", job.PostedDate)
 		if job.Remote {
 			fmt.Println("Looks remote")
 		}
 		if d := details[job.ID]; d != nil {
-			printKVs("Seniority level", d.SeniorityLevel, "Employment type", d.EmploymentType, "Industries",
+			cli.PrintKVs("Seniority level", d.SeniorityLevel, "Employment type", d.EmploymentType, "Industries",
 				d.Industries, "Apply URL", d.ApplyURL, "Description", d.Description)
 		}
 		fmt.Println()
 	}
 	return 0
-}
-
-func printKVs(pairs ...string) {
-	for i := 0; i < len(pairs); i += 2 {
-		if pairs[i+1] != "" {
-			fmt.Printf("%s: %s\n", pairs[i], pairs[i+1])
-		}
-	}
 }
 
 func labels(table map[string]string) []string {

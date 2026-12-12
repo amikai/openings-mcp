@@ -80,7 +80,7 @@ func main() {
 				fmt.Printf("Remotive Jobs Report (dump size: %d)\nMatched %d jobs; showing %d\n\n", res.JobCount, len(matched), len(jobs))
 				for i, s := range jobs {
 					fmt.Printf("%d. %s\nCompany: %s\nCategory: %s (%s)\n", i+1, s.Title, s.Company, s.Category, s.JobType)
-					printOpt("Location", s.Location, "Salary", s.Salary, "Posted", s.PostedAt)
+					cli.PrintKVs("Location", s.Location, "Salary", s.Salary, "Posted", s.PostedAt)
 					fmt.Printf("ID: %d\n\n", s.ID)
 				}
 				return nil
@@ -115,7 +115,7 @@ func main() {
 						return cli.PrintJSON(j)
 					}
 					fmt.Printf("%s\nCompany: %s\nCategory: %s (%s)\n", j.Title, j.CompanyName, j.Category, j.JobType)
-					printOpt("Location", j.CandidateRequiredLocation, "Salary", j.Salary)
+					cli.PrintKVs("Location", j.CandidateRequiredLocation, "Salary", j.Salary)
 					fmt.Printf("Posted: %s\n", j.PublicationDate)
 					if len(j.Tags) > 0 {
 						fmt.Printf("Tags: %v\n", j.Tags)
@@ -174,12 +174,4 @@ func fetchJobs(ctx context.Context, baseURL string, timeout time.Duration) (*rem
 		return nil, err
 	}
 	return client.ListJobs(ctx)
-}
-
-func printOpt(kvs ...string) {
-	for i := 0; i < len(kvs); i += 2 {
-		if kvs[i+1] != "" {
-			fmt.Printf("%s: %s\n", kvs[i], kvs[i+1])
-		}
-	}
 }

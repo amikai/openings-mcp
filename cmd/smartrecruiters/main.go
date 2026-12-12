@@ -191,7 +191,7 @@ func runSearch(ctx context.Context, f searchFlags) error {
 	fmt.Printf("SmartRecruiters Jobs Report (company: %s)\nFound %d jobs; showing %d\n\n", company, res.TotalFound, len(jobs))
 	for i, s := range jobs {
 		fmt.Printf("%d. %s\n", i+1, s.Title)
-		printOpt("Location", s.Location, "Department", s.Department, "Posted", s.PostedAt)
+		cli.PrintKVs("Location", s.Location, "Department", s.Department, "Posted", s.PostedAt)
 		fmt.Printf("ID: %s\n\n", s.ID)
 	}
 	return nil
@@ -230,7 +230,7 @@ func runGet(ctx context.Context, f getFlags) error {
 			posted = v.Format("2006-01-02")
 		}
 		fmt.Println(d.Name.Value)
-		printOpt("Company", d.Company.Value.Name.Value, "Location", d.Location.Value.FullLocation.Value,
+		cli.PrintKVs("Company", d.Company.Value.Name.Value, "Location", d.Location.Value.FullLocation.Value,
 			"Posted", posted, "URL", d.PostingUrl.Value)
 		if sections, ok := d.JobAd.Value.Sections.Get(); ok {
 			for _, sec := range []struct {
@@ -256,13 +256,5 @@ func runGet(ctx context.Context, f getFlags) error {
 		return fmt.Errorf("posting %q not found for company %q", f.postingID, company)
 	default:
 		return fmt.Errorf("unexpected response type %T", res)
-	}
-}
-
-func printOpt(kvs ...string) {
-	for i := 0; i < len(kvs); i += 2 {
-		if kvs[i+1] != "" {
-			fmt.Printf("%s: %s\n", kvs[i], kvs[i+1])
-		}
 	}
 }

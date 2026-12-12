@@ -127,7 +127,7 @@ func main() {
 				fmt.Printf("Workable Jobs Report (company: %s)\nFound %d jobs; showing %d\n\n", account, page.Total, len(jobs))
 				for i, s := range jobs {
 					fmt.Printf("%d. %s\n", i+1, s.Title)
-					printOpt("Location", s.Location, "Workplace", s.Workplace, "Department", s.Department, "Posted", s.PostedAt)
+					cli.PrintKVs("Location", s.Location, "Workplace", s.Workplace, "Department", s.Department, "Posted", s.PostedAt)
 					fmt.Printf("Shortcode: %s\nURL: %s\n\n", s.Shortcode, s.URL)
 				}
 				if v, ok := page.NextPage.Get(); ok {
@@ -272,7 +272,7 @@ func printDetail(account string, d *workable.JobDetail, format string) error {
 	if loc, ok := d.Location.Get(); ok {
 		locStr = formatLocation(loc)
 	}
-	printOpt("Company", companyName, "Location", locStr, "Workplace", string(d.Workplace.Value), "Posted", parseDate(d.Published))
+	cli.PrintKVs("Company", companyName, "Location", locStr, "Workplace", string(d.Workplace.Value), "Posted", parseDate(d.Published))
 	fmt.Printf("URL: %s\n", jobURL(account, d.Shortcode))
 	for _, sec := range []struct {
 		title string
@@ -285,12 +285,4 @@ func printDetail(account string, d *workable.JobDetail, format string) error {
 		}
 	}
 	return nil
-}
-
-func printOpt(kvs ...string) {
-	for i := 0; i < len(kvs); i += 2 {
-		if kvs[i+1] != "" {
-			fmt.Printf("%s: %s\n", kvs[i], kvs[i+1])
-		}
-	}
 }

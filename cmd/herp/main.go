@@ -56,7 +56,7 @@ func main() {
 					board.CompanySlug, len(board.Jobs), len(matched))
 				for i, s := range matched {
 					fmt.Printf("%d. %s\n  ID: %s\n", i+1, s.Title, s.ID)
-					printOpt("  ", "Roles", s.Roles, "Location", s.Location, "Salary", s.Salary, "Posted", s.PublishedAt, "URL", s.URL)
+					cli.PrintIndentedKVs("  ", "Roles", s.Roles, "Location", s.Location, "Salary", s.Salary, "Posted", s.PublishedAt, "URL", s.URL)
 					fmt.Println()
 				}
 				return nil
@@ -87,7 +87,7 @@ func main() {
 					if j.Title != "" {
 						fmt.Println(j.Title)
 					}
-					printOpt("", "Company", board.CompanyName, "ID", s.ID, "Employment", j.FormOfEmployment, "Roles", s.Roles, "Posted", s.PublishedAt, "URL", s.URL)
+					cli.PrintIndentedKVs("", "Company", board.CompanyName, "ID", s.ID, "Employment", j.FormOfEmployment, "Roles", s.Roles, "Posted", s.PublishedAt, "URL", s.URL)
 					for _, sec := range [][2]string{
 						{"仕事概要", j.Summary}, {"必須スキル", j.RequiredSkills.Or("")},
 						{"歓迎スキル", j.PreferredSkills.Or("")}, {"求める人物像", j.Personality.Or("")},
@@ -166,13 +166,5 @@ func summarize(board *herp.CompanyBoard, j *herp.Job) jobSummaryJSON {
 		Salary:      sal,
 		PublishedAt: published,
 		URL:         url,
-	}
-}
-
-func printOpt(prefix string, kvs ...string) {
-	for i := 0; i < len(kvs); i += 2 {
-		if kvs[i+1] != "" {
-			fmt.Printf("%s%s: %s\n", prefix, kvs[i], kvs[i+1])
-		}
 	}
 }

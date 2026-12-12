@@ -75,7 +75,7 @@ func run() int {
 				fmt.Printf("Quanta Jobs Report (dump size: %d)\nMatched %d jobs; showing %d\n\n", len(jobs), len(matched), len(summaries))
 				for i, s := range summaries {
 					fmt.Printf("%d. %s\n", i+1, s.Title)
-					printKVs("Category", s.Category, "Location", s.Location, "Salary", s.Salary, "Job Code", s.JobCode, "Serial", s.Serial)
+					cli.PrintKVs("Category", s.Category, "Location", s.Location, "Salary", s.Salary, "Job Code", s.JobCode, "Serial", s.Serial)
 					fmt.Println()
 				}
 				return nil
@@ -107,7 +107,7 @@ func run() int {
 					return cli.PrintJSON(j)
 				}
 				fmt.Println(j.GetTitle())
-				printKVs("Category", j.GetCategoryName(), "Location", j.GetLocationName(), "Salary", j.GetSalary(),
+				cli.PrintKVs("Category", j.GetCategoryName(), "Location", j.GetLocationName(), "Salary", j.GetSalary(),
 					"Job Code", j.GetJobCode(), "Serial", j.GetSerial(), "Keywords", j.GetKeywords())
 				if req, ok := j.GetRequirements().Get(); ok && req != "" {
 					fmt.Printf("\nRequirements:\n%s\n", req)
@@ -136,12 +136,4 @@ func fetchJobs(ctx context.Context, cmd string, args []string, timeout time.Dura
 		return nil, err
 	}
 	return res.GetJobResult(), nil
-}
-
-func printKVs(pairs ...string) {
-	for i := 0; i < len(pairs); i += 2 {
-		if pairs[i+1] != "" {
-			fmt.Printf("%s: %s\n", pairs[i], pairs[i+1])
-		}
-	}
 }

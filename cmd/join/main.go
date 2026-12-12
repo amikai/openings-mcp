@@ -83,7 +83,7 @@ func run() int {
 					fmt.Printf("JOIN Jobs Report (company: %s)\nFound %d jobs; showing %d\n\n", c.Slug, len(jobs), len(matched))
 					for i, s := range matched {
 						fmt.Printf("%d. %s\n", i+1, s.Title)
-						printKVs("Location", s.Location, "Category", s.Category, "Posted", s.PostedAt, "ID", s.IdParam)
+						cli.PrintKVs("Location", s.Location, "Category", s.Category, "Posted", s.PostedAt, "ID", s.IdParam)
 						fmt.Println()
 					}
 					return nil
@@ -121,7 +121,7 @@ func run() int {
 						posted = d.CreatedAt.Format("2006-01-02")
 					}
 					fmt.Println(d.Title)
-					printKVs("Company", c.Name, "Location", d.City, "Posted", posted, "URL", c.CareersURL()+"/"+d.IdParam)
+					cli.PrintKVs("Company", c.Name, "Location", d.City, "Posted", posted, "URL", c.CareersURL()+"/"+d.IdParam)
 					if d.Description != "" {
 						fmt.Printf("\nDescription:\n%s\n", d.Description)
 					}
@@ -150,12 +150,4 @@ func withCompany(ctx context.Context, cmd string, args []string, company string,
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	return fn(ctx, c, join.NewClient("https://join.com", nil))
-}
-
-func printKVs(pairs ...string) {
-	for i := 0; i < len(pairs); i += 2 {
-		if pairs[i+1] != "" {
-			fmt.Printf("%s: %s\n", pairs[i], pairs[i+1])
-		}
-	}
 }

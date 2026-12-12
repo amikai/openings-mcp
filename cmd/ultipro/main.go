@@ -120,7 +120,7 @@ func main() {
 				fmt.Printf("UltiPro Jobs Report (company: %s)\nFound %d jobs; showing %d\n\n", name, res.TotalCount, len(jobs))
 				for i, j := range jobs {
 					fmt.Printf("%d. %s\n", i+1, j.Title)
-					printOpt("Location", j.Location, "Category", j.Category, "Posted", j.PostedAt)
+					cli.PrintKVs("Location", j.Location, "Category", j.Category, "Posted", j.PostedAt)
 					fmt.Printf("ID: %s\n\n", j.ID)
 				}
 				return nil
@@ -156,7 +156,7 @@ func main() {
 					})
 				}
 				fmt.Printf("%s\nCompany: %s\n", d.Title, name)
-				printOpt("Location", loc, "Category", d.JobCategoryName, "Posted", d.PostedDate)
+				cli.PrintKVs("Location", loc, "Category", d.JobCategoryName, "Posted", d.PostedDate)
 				fmt.Printf("ID: %s\nURL: %s\n\n%s\n", d.ID, detailURL, desc)
 				return nil
 			})
@@ -217,12 +217,4 @@ func firstLocation(locs []ultipro.Location) string {
 		return locs[0].Display()
 	}
 	return ""
-}
-
-func printOpt(kvs ...string) {
-	for i := 0; i < len(kvs); i += 2 {
-		if kvs[i+1] != "" {
-			fmt.Printf("%s: %s\n", kvs[i], kvs[i+1])
-		}
-	}
 }

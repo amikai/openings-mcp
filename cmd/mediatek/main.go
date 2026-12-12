@@ -72,7 +72,7 @@ func run() int {
 				fmt.Printf("total=%d page=%d/%d jobs=%d\n\n", resp.Pagination.TotalItems, resp.Pagination.CurrentPage, resp.Pagination.TotalPages, len(resp.Jobs))
 				for i, job := range resp.Jobs {
 					fmt.Printf("%d. [%s] %s\n   url: %s\n", i+1, job.ID, job.Title, mediatek.JobURL(*baseURL, job.ID))
-					printKVs("   ", "category", job.Category, "location", job.Location, "experience", job.WorkExperience, "published", job.PublishedDate)
+					cli.PrintIndentedKVs("   ", "category", job.Category, "location", job.Location, "experience", job.WorkExperience, "published", job.PublishedDate)
 					fmt.Println()
 				}
 				return nil
@@ -101,7 +101,7 @@ func run() int {
 					return cli.PrintJSON(d)
 				}
 				fmt.Printf("[%s] %s\nurl: %s\n", d.ID, d.Title, d.URL)
-				printKVs("", "category", d.Category, "location", d.Location, "experience", d.Experience, "education", d.Education)
+				cli.PrintIndentedKVs("", "category", d.Category, "location", d.Location, "experience", d.Experience, "education", d.Education)
 				if d.Description != "" {
 					fmt.Printf("\nJob Description:\n%s\n", d.Description)
 				}
@@ -125,12 +125,4 @@ func resolveLabels(labels []string, options []mediatek.FilterOption, kind string
 		result = append(result, options[i].Code)
 	}
 	return result, nil
-}
-
-func printKVs(prefix string, pairs ...string) {
-	for i := 0; i < len(pairs); i += 2 {
-		if pairs[i+1] != "" {
-			fmt.Printf("%s%s: %s\n", prefix, pairs[i], pairs[i+1])
-		}
-	}
 }

@@ -80,7 +80,7 @@ func run() int {
 							pub = fmt.Sprintf("%s (%s)", j.PublishedAt.Format("2006-01-02"), j.DateLabel)
 						}
 						fmt.Printf("%d. %s\n", i+1, j.Title)
-						printKVs("Company", j.Company, "Role", j.Role, "Types", strings.Join(j.Types, ", "),
+						cli.PrintKVs("Company", j.Company, "Role", j.Role, "Types", strings.Join(j.Types, ", "),
 							"Regions", strings.Join(j.Regions, ", "), "Keywords", strings.Join(j.Keywords, ", "),
 							"Salary", j.BaseSalary, "Published", pub, "ID", j.ID)
 						fmt.Println()
@@ -121,7 +121,7 @@ func run() int {
 					if !d.ValidThrough.IsZero() {
 						valid = d.ValidThrough.Format("2006-01-02")
 					}
-					printKVs("Types", strings.Join(d.Types, ", "), "Locations", locs, "Salary", salary,
+					cli.PrintKVs("Types", strings.Join(d.Types, ", "), "Locations", locs, "Salary", salary,
 						"Posted", d.DatePosted.Format("2006-01-02"), "Valid through", valid, "URL", d.URL, "Apply", d.ApplyURL)
 					fmt.Printf("\nDescription:\n%s\n", cli.HTMLToText(d.DescriptionHTML))
 					return nil
@@ -152,14 +152,6 @@ func run() int {
 		})
 
 	return cli.Run(root, "search, detail, or facets")
-}
-
-func printKVs(pairs ...string) {
-	for i := 0; i < len(pairs); i += 2 {
-		if pairs[i+1] != "" {
-			fmt.Printf("%s: %s\n", pairs[i], pairs[i+1])
-		}
-	}
 }
 
 // printCounts lists a facet's values by descending job count, ties

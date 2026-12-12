@@ -64,7 +64,7 @@ func main() {
 					fmt.Printf("Foxconn (Hon Hai) Jobs Report\nFound %d jobs\n\n", len(out))
 					for i, s := range out {
 						fmt.Printf("%d. %s\n", i+1, s.Title)
-						printOpt("Location", s.Location, "Track", s.JobType, "Job No", s.JobNo, "ID", s.ID)
+						cli.PrintKVs("Location", s.Location, "Track", s.JobType, "Job No", s.JobNo, "ID", s.ID)
 						fmt.Println()
 					}
 					return nil
@@ -95,7 +95,7 @@ func main() {
 							return cli.PrintJSON(d)
 						}
 						fmt.Printf("%s\nJob No: %s\nLocation: %s\n", d.JobName, d.JobNo, formatLoc(d.LocName, d.LocDesc))
-						printOpt("Education", d.EduLevelNameAndDesc.Or(""), "Compensation", d.TreatDesc.Or(""), "Expected start", d.ExpectDate.Or(""))
+						cli.PrintKVs("Education", d.EduLevelNameAndDesc.Or(""), "Compensation", d.TreatDesc.Or(""), "Expected start", d.ExpectDate.Or(""))
 						for _, sec := range []struct {
 							label string
 							val   foxconn.OptNilString
@@ -168,12 +168,4 @@ func formatLoc(loc string, desc foxconn.OptNilString) string {
 		return fmt.Sprintf("%s (%s)", loc, d)
 	}
 	return loc
-}
-
-func printOpt(kvs ...string) {
-	for i := 0; i < len(kvs); i += 2 {
-		if kvs[i+1] != "" {
-			fmt.Printf("%s: %s\n", kvs[i], kvs[i+1])
-		}
-	}
 }

@@ -150,7 +150,7 @@ func main() {
 						}
 						fmt.Println(out.Title)
 						printSummary(out.jobSummaryJSON)
-						printOpt("Skills", strings.Join(out.Skills, ", "), "Stack", strings.Join(out.Stack, ", "), "Tools", strings.Join(out.Tools, ", "))
+						cli.PrintKVs("Skills", strings.Join(out.Skills, ", "), "Stack", strings.Join(out.Stack, ", "), "Tools", strings.Join(out.Tools, ", "))
 						// Descriptions are Markdown, so they print readably as-is.
 						if out.Description != "" {
 							fmt.Printf("\n%s\n", out.Description)
@@ -254,14 +254,6 @@ func summarize(j fourdayweek.Job) jobSummaryJSON {
 	}
 }
 
-func printOpt(kvs ...string) {
-	for i := 0; i < len(kvs); i += 2 {
-		if kvs[i+1] != "" {
-			fmt.Printf("%s: %s\n", kvs[i], kvs[i+1])
-		}
-	}
-}
-
 func printSummary(s jobSummaryJSON) {
 	if s.Company != "" {
 		fmt.Printf("Company: %s (%s)\n", s.Company, s.CompanySlug)
@@ -284,7 +276,7 @@ func printSummary(s jobSummaryJSON) {
 		}
 		fmt.Printf("Level: %s | Contract: %s\n", l, c)
 	}
-	printOpt("Salary", s.Salary, "Locations", strings.Join(s.Locations, "; "),
+	cli.PrintKVs("Salary", s.Salary, "Locations", strings.Join(s.Locations, "; "),
 		"Timezones", strings.Join(s.Timezones, ", "), "Posted", s.PostedAt, "URL", s.URL)
 }
 

@@ -178,7 +178,7 @@ func runSearch(ctx context.Context, f searchFlags) error {
 		fmt.Printf("Greenhouse Jobs Report (board: %s)\nFound %d jobs; showing %d\n\n", slug, len(resp.Jobs), len(matched))
 		for i, s := range matched {
 			fmt.Printf("%d. %s\n", i+1, s.Title)
-			printOpt("Location", s.Location, "Posted", s.PostedAt, "URL", s.URL)
+			cli.PrintKVs("Location", s.Location, "Posted", s.PostedAt, "URL", s.URL)
 			fmt.Printf("ID: %d\n\n", s.ID)
 		}
 		return nil
@@ -227,7 +227,7 @@ func runGet(ctx context.Context, f getFlags) error {
 		if v, ok := d.AbsoluteURL.Get(); ok {
 			absURL = v.String()
 		}
-		printOpt("Company", d.CompanyName.Value, "Location", d.Location.Value.Name.Value, "Posted", posted, "URL", absURL)
+		cli.PrintKVs("Company", d.CompanyName.Value, "Location", d.Location.Value.Name.Value, "Posted", posted, "URL", absURL)
 		if len(d.PayInputRanges) > 0 {
 			fmt.Println("Pay ranges:")
 			for _, r := range d.PayInputRanges {
@@ -244,12 +244,4 @@ func runGet(ctx context.Context, f getFlags) error {
 		}
 		return nil
 	})
-}
-
-func printOpt(kvs ...string) {
-	for i := 0; i < len(kvs); i += 2 {
-		if kvs[i+1] != "" {
-			fmt.Printf("%s: %s\n", kvs[i], kvs[i+1])
-		}
-	}
 }

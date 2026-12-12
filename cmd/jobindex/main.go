@@ -72,7 +72,7 @@ func main() {
 							}
 						}
 						fmt.Printf("%d. [%s] %s\n", i+1, str("tid"), str("headline"))
-						printOpt("   ", "company", company, "area", str("area"), "posted_at", str("posted_at"), "expired_at", str("expired_at"), "url", str("url"))
+						cli.PrintIndentedKVs("   ", "company", company, "area", str("area"), "posted_at", str("posted_at"), "expired_at", str("expired_at"), "url", str("url"))
 						fmt.Println()
 					}
 					return nil
@@ -105,7 +105,7 @@ func main() {
 							fmt.Printf("company.name: %s\n", name)
 						}
 					}
-					printOpt("", "area", d.Area, "posted_at", d.PostedAt, "apply_deadline", d.ApplyDeadline, "url", d.URL)
+					cli.PrintIndentedKVs("", "area", d.Area, "posted_at", d.PostedAt, "apply_deadline", d.ApplyDeadline, "url", d.URL)
 					if d.Description != "" {
 						fmt.Printf("\n%s\n", d.Description)
 					}
@@ -115,12 +115,4 @@ func main() {
 		})
 
 	os.Exit(cli.Run(root, "search or detail"))
-}
-
-func printOpt(prefix string, kvs ...string) {
-	for i := 0; i < len(kvs); i += 2 {
-		if kvs[i+1] != "" {
-			fmt.Printf("%s%s: %s\n", prefix, kvs[i], kvs[i+1])
-		}
-	}
 }

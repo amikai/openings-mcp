@@ -114,7 +114,7 @@ func run() int {
 					fmt.Printf("MokaHR Jobs Report (company: %s, site: %s)\nFound %d jobs; showing %d\n\n", c.Name, c.Slug(), total, len(jobs))
 					for i, s := range jobs {
 						fmt.Printf("%d. %s\n", i+1, s.Title)
-						printKVs("Location", s.Location, "职能", s.Zhineng, "Opened", s.OpenedAt, "ID", s.ID, "URL", s.URL)
+						cli.PrintKVs("Location", s.Location, "职能", s.Zhineng, "Opened", s.OpenedAt, "ID", s.ID, "URL", s.URL)
 						fmt.Println()
 					}
 					return nil
@@ -151,7 +151,7 @@ func run() int {
 					if dep, ok := d.Department.Get(); ok {
 						fmt.Printf("Department: %s\n", dep.Name.Or(""))
 					}
-					printKVs("Commitment", d.Commitment.Or(""), "Location", formatLocations(d.Locations.Or(nil)),
+					cli.PrintKVs("Commitment", d.Commitment.Or(""), "Location", formatLocations(d.Locations.Or(nil)),
 						"Opened", d.OpenedAt.Or(""), "Published", d.PublishedAt.Or(""), "URL", mokahr.JobURL(c.Org, c.Site, d.ID))
 					if desc := cli.HTMLToText(d.JobDescription.Or("")); desc != "" {
 						fmt.Printf("\nDescription:\n%s\n", desc)
@@ -257,13 +257,5 @@ func printZhineng(f mokahr.ZhinengFacet, depth int) {
 	fmt.Printf("%s%s (id=%d, jobs=%d)\n", strings.Repeat("  ", depth), f.Label.Or(""), f.ID.Or(0), f.JobCount.Or(0))
 	for _, child := range f.Children {
 		printZhineng(child, depth+1)
-	}
-}
-
-func printKVs(pairs ...string) {
-	for i := 0; i < len(pairs); i += 2 {
-		if pairs[i+1] != "" {
-			fmt.Printf("%s: %s\n", pairs[i], pairs[i+1])
-		}
 	}
 }

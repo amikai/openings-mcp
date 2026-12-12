@@ -49,7 +49,7 @@ func run() int {
 				fmt.Printf("total=%d page=%d jobs=%d\n\n", resp.Total, *page, len(resp.Jobs))
 				for i, job := range resp.Jobs {
 					fmt.Printf("%d. [%s] %s\n", i+1, job.ID, job.Title)
-					printKVs("   ", "company", job.Company, "employment", job.EmploymentStatus, "location", job.Location,
+					cli.PrintIndentedKVs("   ", "company", job.Company, "employment", job.EmploymentStatus, "location", job.Location,
 						"salary", job.Salary, "first_year_income", job.FirstYearIncome, "end_date", job.EndDate)
 					fmt.Println()
 				}
@@ -79,7 +79,7 @@ func run() int {
 					return cli.PrintJSON(d)
 				}
 				fmt.Printf("[%s] %s\n", d.ID, d.Title)
-				printKVs("", "company", d.Company, "company_url", d.CompanyURL, "employment_type", d.EmploymentType,
+				cli.PrintIndentedKVs("", "company", d.Company, "company_url", d.CompanyURL, "employment_type", d.EmploymentType,
 					"industry", d.Industry, "occupation", d.OccupationalCategory, "posted", d.DatePosted, "valid_through", d.ValidThrough)
 				if n := len(d.Locations); n > 5 {
 					fmt.Printf("locations: %d prefectures\n", n)
@@ -91,7 +91,7 @@ func run() int {
 				if d.SalaryMin != "" || d.SalaryMax != "" {
 					fmt.Printf("salary: %s-%s %s/%s\n", d.SalaryMin, d.SalaryMax, d.SalaryCurrency, d.SalaryUnit)
 				}
-				printKVs("", "url", d.URL)
+				cli.PrintIndentedKVs("", "url", d.URL)
 				if d.Description != "" {
 					fmt.Printf("\n%s\n", d.Description)
 				}
@@ -100,12 +100,4 @@ func run() int {
 		})
 
 	return cli.Run(root, "search or detail")
-}
-
-func printKVs(prefix string, pairs ...string) {
-	for i := 0; i < len(pairs); i += 2 {
-		if pairs[i+1] != "" {
-			fmt.Printf("%s%s: %s\n", prefix, pairs[i], pairs[i+1])
-		}
-	}
 }

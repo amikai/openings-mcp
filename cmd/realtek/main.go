@@ -77,7 +77,7 @@ func run() int {
 					fmt.Printf("Realtek Jobs Report\nFound %d jobs\n\n", len(jobs))
 					for i, s := range jobs {
 						fmt.Printf("%d. %s\n", i+1, s.Title)
-						printKVs("Location", s.Location, "Type", s.Type, "Degree", s.Degree, "Experience", suffixYears(s.Exp), "JobOppId", s.JobOppId)
+						cli.PrintKVs("Location", s.Location, "Type", s.Type, "Degree", s.Degree, "Experience", suffixYears(s.Exp), "JobOppId", s.JobOppId)
 						fmt.Println()
 					}
 					return nil
@@ -107,7 +107,7 @@ func run() int {
 						return cli.PrintJSON(res.Data)
 					}
 					fmt.Println(title)
-					printKVs("Degree", res.Data.Degree.Or(""), "Experience", suffixYears(res.Data.Exp.Or("")), "Location", res.Data.Location.Or(""))
+					cli.PrintKVs("Degree", res.Data.Degree.Or(""), "Experience", suffixYears(res.Data.Exp.Or("")), "Location", res.Data.Location.Or(""))
 					if req, ok := res.Data.Requirement.Get(); ok && req != "" {
 						fmt.Printf("\nRequirement:\n%s\n", req)
 					}
@@ -186,12 +186,4 @@ func suffixYears(exp string) string {
 		return ""
 	}
 	return exp + " years"
-}
-
-func printKVs(pairs ...string) {
-	for i := 0; i < len(pairs); i += 2 {
-		if pairs[i+1] != "" {
-			fmt.Printf("%s: %s\n", pairs[i], pairs[i+1])
-		}
-	}
 }

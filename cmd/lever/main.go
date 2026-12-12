@@ -206,25 +206,17 @@ func printPosting(index int, p postingJSON) {
 	} else {
 		fmt.Println(p.Title)
 	}
-	printKVs("Created", p.CreatedAt, "URL", p.URL)
+	cli.PrintKVs("Created", p.CreatedAt, "URL", p.URL)
 	if len(p.Locations) > 0 {
 		fmt.Println("Locations:")
 		for _, l := range p.Locations {
 			fmt.Printf("  - %s\n", l)
 		}
 	} else {
-		printKVs("Location", p.Location)
+		cli.PrintKVs("Location", p.Location)
 	}
-	printKVs("Team", p.Team, "Commitment", p.Commitment)
+	cli.PrintKVs("Team", p.Team, "Commitment", p.Commitment)
 	if p.Description != "" {
 		fmt.Printf("Description:\n%s\n", p.Description)
-	}
-}
-
-func printKVs(pairs ...string) {
-	for i := 0; i < len(pairs); i += 2 {
-		if pairs[i+1] != "" {
-			fmt.Printf("%s: %s\n", pairs[i], pairs[i+1])
-		}
 	}
 }

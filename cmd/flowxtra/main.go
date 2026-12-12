@@ -106,7 +106,7 @@ func main() {
 						} else {
 							fmt.Printf("Workplace: %s\n", s.Workplace)
 						}
-						printOpt("Salary", s.Salary, "Posted", s.PostedAt, "ID", s.HasID)
+						cli.PrintKVs("Salary", s.Salary, "Posted", s.PostedAt, "ID", s.HasID)
 						fmt.Println()
 					}
 					return nil
@@ -139,11 +139,11 @@ func main() {
 						loc = fmt.Sprintf("%s (%s)", l, job.Workplace)
 					}
 					fmt.Printf("%s\nCompany: %s\n", job.Title, job.Company.Name)
-					printOpt("Website", job.Company.Website.Or(""), "Location", loc, "Seniority", job.Seniority.Or(""))
+					cli.PrintKVs("Website", job.Company.Website.Or(""), "Location", loc, "Seniority", job.Seniority.Or(""))
 					for _, et := range job.JobTypeJob {
 						fmt.Printf("Employment: %s\n", et.Name)
 					}
-					printOpt("Salary", formatSalary(job.Currency, job.MinSalary, job.MaxSalary, job.Salary, job.RateSalary))
+					cli.PrintKVs("Salary", formatSalary(job.Currency, job.MinSalary, job.MaxSalary, job.Salary, job.RateSalary))
 					fmt.Printf("Apply: %s\n\nDescription:\n%s\n", job.UrlJobApplay, cli.HTMLToText(job.Description))
 					return nil
 				})
@@ -194,12 +194,4 @@ func formatSalary(currency string, minS, maxS, salary flowxtra.NilFloat64, rate 
 		return currency + " " + amount + "/" + rate
 	}
 	return currency + " " + amount
-}
-
-func printOpt(kvs ...string) {
-	for i := 0; i < len(kvs); i += 2 {
-		if kvs[i+1] != "" {
-			fmt.Printf("%s: %s\n", kvs[i], kvs[i+1])
-		}
-	}
 }

@@ -82,7 +82,7 @@ func main() {
 				fmt.Printf("Matched %d jobs; showing %d\n\n", len(matched), len(jobs))
 				for i, s := range jobs {
 					fmt.Printf("%d. %s\nCompany: %s\nCategory: %s (%s)\n", i+1, s.Title, s.Company, s.Category, s.Type)
-					printOpt("Region", s.Region, "Posted", s.PostedAt)
+					cli.PrintKVs("Region", s.Region, "Posted", s.PostedAt)
 					fmt.Printf("ID: %s\n\n", s.ID)
 				}
 				return nil
@@ -111,7 +111,7 @@ func main() {
 					return cli.PrintJSON(*j)
 				}
 				fmt.Printf("%s\nCompany: %s\nCategory: %s (%s)\n", j.Title, j.Company, j.Category, j.Type)
-				printOpt("Region", j.Region, "Country", j.Country, "State", j.State, "Skills", j.Skills)
+				cli.PrintKVs("Region", j.Region, "Country", j.Country, "State", j.State, "Skills", j.Skills)
 				fmt.Printf("Posted: %s\n", j.PostedAt.Format(time.RFC3339))
 				if !j.ExpiresAt.IsZero() {
 					fmt.Printf("Expires: %s\n", j.ExpiresAt.Format(time.RFC3339))
@@ -146,12 +146,4 @@ type jobSummaryJSON struct {
 	Region   string `json:"region,omitempty"`
 	PostedAt string `json:"postedAt,omitempty"`
 	URL      string `json:"url"`
-}
-
-func printOpt(kvs ...string) {
-	for i := 0; i < len(kvs); i += 2 {
-		if kvs[i+1] != "" {
-			fmt.Printf("%s: %s\n", kvs[i], kvs[i+1])
-		}
-	}
 }

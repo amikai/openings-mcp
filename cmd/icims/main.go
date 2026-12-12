@@ -80,7 +80,7 @@ func main() {
 						c.Name, res.PageSize, res.TotalPages, len(jobs))
 					for i, j := range jobs {
 						fmt.Printf("%d. %s\n", i+1, j.Title)
-						printOpt("Location", j.Location, "ID", j.ID)
+						cli.PrintKVs("Location", j.Location, "ID", j.ID)
 						fmt.Println()
 					}
 					return nil
@@ -115,7 +115,7 @@ func main() {
 						})
 					}
 					fmt.Println(d.Title)
-					printOpt("Location", d.Location, "Employer", d.Employer, "Posted", d.PostedAtRaw, "Type", d.EmploymentType, "ID", d.ID)
+					cli.PrintKVs("Location", d.Location, "Employer", d.Employer, "Posted", d.PostedAtRaw, "Type", d.EmploymentType, "ID", d.ID)
 					fmt.Printf("URL: %s\n\n%s\n", icims.JobURL(c.Host, d.ID), desc)
 					return nil
 				})
@@ -144,12 +144,4 @@ func resolveCompany(company string) (icims.Company, error) {
 		return icims.Company{Name: host, Host: host}, nil
 	}
 	return icims.Company{}, fmt.Errorf("company %q not found; run 'icims companies' to see supported companies", company)
-}
-
-func printOpt(kvs ...string) {
-	for i := 0; i < len(kvs); i += 2 {
-		if kvs[i+1] != "" {
-			fmt.Printf("%s: %s\n", kvs[i], kvs[i+1])
-		}
-	}
 }

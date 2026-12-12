@@ -95,7 +95,7 @@ func main() {
 				fmt.Printf("Rippling Jobs Report (board: %s)\nFound %d jobs; showing %d\n\n", slug, len(jobs), len(matched))
 				for i, s := range matched {
 					fmt.Printf("%d. %s\n", i+1, s.Title)
-					printOpt("Locations", strings.Join(s.Locations, "; "), "Department", s.Department, "URL", s.URL)
+					cli.PrintKVs("Locations", strings.Join(s.Locations, "; "), "Department", s.Department, "URL", s.URL)
 					fmt.Printf("ID: %s\n\n", s.ID)
 				}
 				return nil
@@ -192,7 +192,7 @@ func printDetail(d *rippling.JobDetail, format string) error {
 		rawURL = v.String()
 	}
 	fmt.Println(d.Name.Value)
-	printOpt("Company", d.CompanyName.Value, "Locations", strings.Join(d.WorkLocations, "; "),
+	cli.PrintKVs("Company", d.CompanyName.Value, "Locations", strings.Join(d.WorkLocations, "; "),
 		"Department", dept, "Employment type", empType, "Posted", posted, "URL", rawURL)
 	// Each payRangeDetails band renders as
 	// "label: start – end CURRENCY/FREQUENCY". The label is the band's
@@ -213,12 +213,4 @@ func printDetail(d *rippling.JobDetail, format string) error {
 		}
 	}
 	return nil
-}
-
-func printOpt(kvs ...string) {
-	for i := 0; i < len(kvs); i += 2 {
-		if kvs[i+1] != "" {
-			fmt.Printf("%s: %s\n", kvs[i], kvs[i+1])
-		}
-	}
 }

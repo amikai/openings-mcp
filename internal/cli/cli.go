@@ -133,3 +133,18 @@ func HTMLToText(s string) string {
 func ContainsFold(s, sub string) bool {
 	return sub == "" || strings.Contains(strings.ToLower(s), strings.ToLower(sub))
 }
+
+// PrintKVs prints one "key: value" line to stdout for each pair whose value
+// is non-empty. pairs alternates keys and values.
+func PrintKVs(pairs ...string) {
+	PrintIndentedKVs("", pairs...)
+}
+
+// PrintIndentedKVs is [PrintKVs] with prefix written before each line.
+func PrintIndentedKVs(prefix string, pairs ...string) {
+	for i := 0; i < len(pairs); i += 2 {
+		if pairs[i+1] != "" {
+			fmt.Printf("%s%s: %s\n", prefix, pairs[i], pairs[i+1])
+		}
+	}
+}
