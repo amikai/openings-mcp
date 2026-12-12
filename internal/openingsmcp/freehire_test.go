@@ -255,8 +255,8 @@ func TestFreehireParamsAndHelpersUnit(t *testing.T) {
 	assert.NotContains(t, err.Error(), "not found")
 	assert.ErrorIs(t, err, transport)
 
-	params, err := freehireSearchParams(&freehireSearchInput{
-		freehireFilters: freehireFilters{
+	params, err := (&freehire.SearchQuery{
+		Filters: freehire.Filters{
 			Q:                  "golang",
 			Regions:            []string{"eu"},
 			Countries:          "de, at",
@@ -299,7 +299,7 @@ func TestFreehireParamsAndHelpersUnit(t *testing.T) {
 		SkillsExclude:      "php",
 		SourceExclude:      "adzuna",
 		CompanySlugExclude: "acme",
-	})
+	}).Params(nil)
 	require.NoError(t, err)
 	assert.Equal(t, freehire.SearchJobsParams{
 		Q:           freehire.NewOptString("golang"),
@@ -348,18 +348,18 @@ func TestFreehireParamsAndHelpersUnit(t *testing.T) {
 		CompanySlugExclude: []string{"acme"},
 	}, params)
 
-	unset, err := freehireSearchParams(&freehireSearchInput{})
+	unset, err := (&freehire.SearchQuery{}).Params(nil)
 	require.NoError(t, err)
 	assert.False(t, unset.Q.Set || unset.Limit.Set || unset.Offset.Set || unset.VisaSponsorship.Set || unset.SalaryMin.Set)
 	assert.Empty(t, unset.Regions)
 
-	zeros, err := freehireSearchParams(&freehireSearchInput{freehireFilters: freehireFilters{VisaSponsorship: ptr(false), SalaryMin: ptr(0)}})
+	zeros, err := (&freehire.SearchQuery{Filters: freehire.Filters{VisaSponsorship: ptr(false), SalaryMin: ptr(0)}}).Params(nil)
 	require.NoError(t, err)
 	assert.Equal(t, freehire.NewOptBool(false), zeros.VisaSponsorship)
 	assert.Equal(t, freehire.NewOptInt(0), zeros.SalaryMin)
 
-	fp, err := freehireFacetsParams(&freehireFacetsInput{
-		freehireFilters: freehireFilters{
+	fp, err := (&freehire.FacetsQuery{
+		Filters: freehire.Filters{
 			Q:                "golang",
 			Cities:           "London",
 			Role:             "backend",
@@ -369,7 +369,7 @@ func TestFreehireParamsAndHelpersUnit(t *testing.T) {
 		},
 		Facets:      "work_mode, seniority",
 		Disjunctive: ptr(true),
-	})
+	}).Params(nil)
 	require.NoError(t, err)
 	assert.Equal(t, []any{
 		"golang",
@@ -382,11 +382,11 @@ func TestFreehireParamsAndHelpersUnit(t *testing.T) {
 		100000,
 	},
 		[]any{fp.Q.Or(""), fp.Facets.Or(""), fp.Disjunctive.Or(false), fp.Cities, fp.Role, fp.Reality, fp.PostedWithinDays.Or(0), fp.SalaryMin.Or(0)})
-	fpDefault, err := freehireFacetsParams(&freehireFacetsInput{})
+	fpDefault, err := (&freehire.FacetsQuery{}).Params(nil)
 	require.NoError(t, err)
 	assert.False(t, fpDefault.Disjunctive.Set)
 
-	cp, err := freehireCompaniesParams(&freehireCompaniesInput{
+	cp, err := (&freehire.CompaniesQuery{
 		Q:             "adria",
 		Limit:         ptr(3),
 		Offset:        ptr(10),
@@ -404,7 +404,7 @@ func TestFreehireParamsAndHelpersUnit(t *testing.T) {
 		YcStatus:      "Active",
 		YcStage:       "Growth",
 		YcFlags:       "top_company,hiring",
-	})
+	}).Params(nil)
 	require.NoError(t, err)
 	assert.Equal(t, freehire.SearchCompaniesParams{
 		Q:             freehire.NewOptString("adria"),
@@ -439,7 +439,7 @@ func TestFreehireParamsAndHelpersUnit(t *testing.T) {
 
 	var reality freehire.Reality
 	require.NoError(t, reality.UnmarshalJSON([]byte(`{"class":"fresh","age_days":3,"brand_new_signal":true}`)))
-	pass := freehirePassthrough(&reality)
+	pass := freehire.Passthrough(&reality)
 	assert.Equal(t, "fresh", pass["class"])
 	assert.EqualValues(t, 3, pass["age_days"])
 	assert.Equal(t, true, pass["brand_new_signal"])

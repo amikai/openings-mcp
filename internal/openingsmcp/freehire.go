@@ -2,12 +2,9 @@ package openingsmcp
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
-	"time"
 
 	"github.com/amikai/openings-mcp/internal/provider/freehire"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -44,85 +41,6 @@ var (
 	freehireCitiesInputSchema        = mustSchema([]byte(`{"type":"object","properties":{"q":{"type":"string","description":"Case-insensitive city name prefix or substring."},"country":{"type":"string","description":"Restrict matches to one lowercase ISO 3166-1 alpha-2 country code, e.g. 'gb'. City names are not unique — London exists in both gb and ca."}},"additionalProperties":false}`))
 	freehireCompanyDetailInputSchema = mustSchema([]byte(`{"type":"object","properties":{"company_slug":{"type":"string","description":"Catalogue company slug, e.g. 'stripe'. Take it from a freehire_search_companies result or a job's company_slug.","minLength":1},"limit":{"type":"integer","description":"How many of the company's open jobs to return alongside its profile. Each carries its full description, so a large page is a large response. Upstream defaults to 20 here.","minimum":1,"maximum":100},"offset":{"type":"integer","description":"Jobs to skip.","minimum":0}},"required":["company_slug"],"additionalProperties":false}`))
 )
-
-// freehireFilters are the filters freehire_search_jobs and
-// freehire_get_job_facets share. Field names match the upstream query
-// parameters: a name that drifts from upstream's is silently dropped
-// there rather than refused, so keeping them identical is the cheapest
-// guard available.
-type freehireFilters struct {
-	Q                  string   `json:"q,omitempty"`
-	Regions            []string `json:"regions,omitempty"`
-	Countries          string   `json:"countries,omitempty"`
-	Cities             string   `json:"cities,omitempty"`
-	WorkMode           []string `json:"work_mode,omitempty"`
-	Category           string   `json:"category,omitempty"`
-	Role               string   `json:"role,omitempty"`
-	Seniority          []string `json:"seniority,omitempty"`
-	Skills             string   `json:"skills,omitempty"`
-	SkillsMode         string   `json:"skills_mode,omitempty"`
-	IsTech             []string `json:"is_tech,omitempty"`
-	AIArchetype        []string `json:"ai_archetype,omitempty"`
-	Collections        string   `json:"collections,omitempty"`
-	Reality            []string `json:"reality,omitempty"`
-	Source             string   `json:"source,omitempty"`
-	CompanySlug        string   `json:"company_slug,omitempty"`
-	EmploymentType     []string `json:"employment_type,omitempty"`
-	Relocation         []string `json:"relocation,omitempty"`
-	EnglishLevel       []string `json:"english_level,omitempty"`
-	EducationLevel     []string `json:"education_level,omitempty"`
-	PostingLanguage    string   `json:"posting_language,omitempty"`
-	Domains            []string `json:"domains,omitempty"`
-	CompanyType        []string `json:"company_type,omitempty"`
-	CompanySize        []string `json:"company_size,omitempty"`
-	SalaryCurrency     string   `json:"salary_currency,omitempty"`
-	SalaryPeriod       []string `json:"salary_period,omitempty"`
-	VisaSponsorship    *bool    `json:"visa_sponsorship,omitempty"`
-	SalaryMin          *int     `json:"salary_min,omitempty"`
-	SalaryMax          *int     `json:"salary_max,omitempty"`
-	ExperienceYearsMin *int     `json:"experience_years_min,omitempty"`
-	PostedWithinDays   *int     `json:"posted_within_days,omitempty"`
-}
-
-type freehireSearchInput struct {
-	freehireFilters
-	Sort               string `json:"sort,omitempty"`
-	Order              string `json:"order,omitempty"`
-	Limit              *int   `json:"limit,omitempty"`
-	Offset             *int   `json:"offset,omitempty"`
-	RegionsExclude     string `json:"regions_exclude,omitempty"`
-	CountriesExclude   string `json:"countries_exclude,omitempty"`
-	WorkModeExclude    string `json:"work_mode_exclude,omitempty"`
-	SkillsExclude      string `json:"skills_exclude,omitempty"`
-	SourceExclude      string `json:"source_exclude,omitempty"`
-	CompanySlugExclude string `json:"company_slug_exclude,omitempty"`
-}
-
-type freehireFacetsInput struct {
-	freehireFilters
-	Facets      string `json:"facets,omitempty"`
-	Disjunctive *bool  `json:"disjunctive,omitempty"`
-}
-
-type freehireCompaniesInput struct {
-	Q             string   `json:"q,omitempty"`
-	Limit         *int     `json:"limit,omitempty"`
-	Offset        *int     `json:"offset,omitempty"`
-	Sort          string   `json:"sort,omitempty"`
-	Collections   string   `json:"collections,omitempty"`
-	Regions       string   `json:"regions,omitempty"`
-	Countries     string   `json:"countries,omitempty"`
-	RemoteRegions string   `json:"remote_regions,omitempty"`
-	Industries    string   `json:"industries,omitempty"`
-	Domains       string   `json:"domains,omitempty"`
-	CompanyType   []string `json:"company_type,omitempty"`
-	CompanySize   []string `json:"company_size,omitempty"`
-	Maturity      string   `json:"maturity,omitempty"`
-	YcBatch       string   `json:"yc_batch,omitempty"`
-	YcStatus      string   `json:"yc_status,omitempty"`
-	YcStage       string   `json:"yc_stage,omitempty"`
-	YcFlags       string   `json:"yc_flags,omitempty"`
-}
 
 type freehireCitiesInput struct {
 	Q       string `json:"q,omitempty"`
@@ -217,204 +135,6 @@ type freehireCompanyDetailOutput struct {
 	ReferralAvailable *bool          `json:"referral_available,omitempty" jsonschema:"Whether an employee referral offer exists for this company."`
 }
 
-// freehireEnumFilters holds the shared filters upstream types as enums.
-// Both /jobs/search and /jobs/facets now name the same component for
-// each, so one conversion serves both.
-type freehireEnumFilters struct {
-	regions        []freehire.RegionsItem
-	workMode       []freehire.WorkModeItem
-	seniority      []freehire.SeniorityItem
-	isTech         []freehire.IsTechItem
-	aiArchetype    []freehire.AIArchetypeItem
-	reality        []freehire.RealityItem
-	employmentType []freehire.EmploymentTypeItem
-	relocation     []freehire.RelocationItem
-	englishLevel   []freehire.EnglishLevelItem
-	educationLevel []freehire.EducationLevelItem
-	domains        []freehire.DomainsItem
-	companyType    []freehire.CompanyTypeItem
-	companySize    []freehire.CompanySizeItem
-	salaryPeriod   []freehire.SalaryPeriodItem
-	skillsMode     freehire.OptSkillsMode
-}
-
-func freehireSplitCSV(s string) []string {
-	var out []string
-	for _, p := range strings.Split(s, ",") {
-		if p = strings.TrimSpace(p); p != "" {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
-func freehireAssignEnums[T stringEnum](errp *error, dst *[]T, slugs []string, field string) {
-	if *errp == nil {
-		*dst, *errp = validateEnums[T](slugs, field)
-	}
-}
-
-func freehireAssignOptEnum[T stringEnum, O any](errp *error, dst *O, val, field string, mk func(T) O) {
-	if *errp == nil && val != "" {
-		var v T
-		if v, *errp = validateEnum[T](val, field); *errp == nil {
-			*dst = mk(v)
-		}
-	}
-}
-
-func freehireParseFilters(in freehireFilters) (freehireEnumFilters, error) {
-	var f freehireEnumFilters
-	var err error
-	freehireAssignEnums(&err, &f.regions, in.Regions, "regions")
-	freehireAssignEnums(&err, &f.workMode, in.WorkMode, "work_mode")
-	freehireAssignEnums(&err, &f.seniority, in.Seniority, "seniority")
-	freehireAssignEnums(&err, &f.isTech, in.IsTech, "is_tech")
-	freehireAssignEnums(&err, &f.aiArchetype, in.AIArchetype, "ai_archetype")
-	freehireAssignEnums(&err, &f.reality, in.Reality, "reality")
-	freehireAssignEnums(&err, &f.employmentType, in.EmploymentType, "employment_type")
-	freehireAssignEnums(&err, &f.relocation, in.Relocation, "relocation")
-	freehireAssignEnums(&err, &f.englishLevel, in.EnglishLevel, "english_level")
-	freehireAssignEnums(&err, &f.educationLevel, in.EducationLevel, "education_level")
-	freehireAssignEnums(&err, &f.domains, in.Domains, "domains")
-	freehireAssignEnums(&err, &f.companyType, in.CompanyType, "company_type")
-	freehireAssignEnums(&err, &f.companySize, in.CompanySize, "company_size")
-	freehireAssignEnums(&err, &f.salaryPeriod, in.SalaryPeriod, "salary_period")
-	freehireAssignOptEnum(&err, &f.skillsMode, in.SkillsMode, "skills_mode", freehire.NewOptSkillsMode)
-	return f, err
-}
-
-func freehireOpt[T, O any](v *T, mk func(T) O) (o O) {
-	if v != nil {
-		o = mk(*v)
-	}
-	return
-}
-
-func freehireOptStr(v string) (o freehire.OptString) {
-	if v != "" {
-		o = freehire.NewOptString(v)
-	}
-	return
-}
-
-func freehireSearchParams(in *freehireSearchInput) (freehire.SearchJobsParams, error) {
-	f, err := freehireParseFilters(in.freehireFilters)
-	if err != nil {
-		return freehire.SearchJobsParams{}, err
-	}
-	params := freehire.SearchJobsParams{
-		Q:                  freehireOptStr(in.Q),
-		Limit:              freehireOpt(in.Limit, freehire.NewOptInt),
-		Offset:             freehireOpt(in.Offset, freehire.NewOptInt),
-		Regions:            f.regions,
-		Countries:          freehireSplitCSV(in.Countries),
-		Cities:             freehireSplitCSV(in.Cities),
-		WorkMode:           f.workMode,
-		Category:           freehireSplitCSV(in.Category),
-		Role:               freehireSplitCSV(in.Role),
-		Seniority:          f.seniority,
-		Skills:             freehireSplitCSV(in.Skills),
-		SkillsMode:         f.skillsMode,
-		IsTech:             f.isTech,
-		AiArchetype:        f.aiArchetype,
-		Collections:        freehireSplitCSV(in.Collections),
-		Reality:            f.reality,
-		Source:             freehireSplitCSV(in.Source),
-		CompanySlug:        freehireSplitCSV(in.CompanySlug),
-		EmploymentType:     f.employmentType,
-		Relocation:         f.relocation,
-		EnglishLevel:       f.englishLevel,
-		EducationLevel:     f.educationLevel,
-		PostingLanguage:    freehireSplitCSV(in.PostingLanguage),
-		Domains:            f.domains,
-		CompanyType:        f.companyType,
-		CompanySize:        f.companySize,
-		SalaryCurrency:     freehireSplitCSV(in.SalaryCurrency),
-		SalaryPeriod:       f.salaryPeriod,
-		VisaSponsorship:    freehireOpt(in.VisaSponsorship, freehire.NewOptBool),
-		SalaryMin:          freehireOpt(in.SalaryMin, freehire.NewOptInt),
-		SalaryMax:          freehireOpt(in.SalaryMax, freehire.NewOptInt),
-		ExperienceYearsMin: freehireOpt(in.ExperienceYearsMin, freehire.NewOptInt),
-		PostedWithinDays:   freehireOpt(in.PostedWithinDays, freehire.NewOptInt),
-		RegionsExclude:     freehireSplitCSV(in.RegionsExclude),
-		CountriesExclude:   freehireSplitCSV(in.CountriesExclude),
-		WorkModeExclude:    freehireSplitCSV(in.WorkModeExclude),
-		SkillsExclude:      freehireSplitCSV(in.SkillsExclude),
-		SourceExclude:      freehireSplitCSV(in.SourceExclude),
-		CompanySlugExclude: freehireSplitCSV(in.CompanySlugExclude),
-	}
-	freehireAssignOptEnum(&err, &params.Sort, in.Sort, "sort", freehire.NewOptSort)
-	freehireAssignOptEnum(&err, &params.Order, in.Order, "order", freehire.NewOptOrder)
-	return params, err
-}
-
-func freehireFacetsParams(in *freehireFacetsInput) (freehire.GetJobFacetsParams, error) {
-	f, err := freehireParseFilters(in.freehireFilters)
-	if err != nil {
-		return freehire.GetJobFacetsParams{}, err
-	}
-	return freehire.GetJobFacetsParams{
-		Q:                  freehireOptStr(in.Q),
-		Facets:             freehireOptStr(in.Facets),
-		Disjunctive:        freehireOpt(in.Disjunctive, freehire.NewOptBool),
-		Regions:            f.regions,
-		Countries:          freehireSplitCSV(in.Countries),
-		Cities:             freehireSplitCSV(in.Cities),
-		WorkMode:           f.workMode,
-		Category:           freehireSplitCSV(in.Category),
-		Role:               freehireSplitCSV(in.Role),
-		Seniority:          f.seniority,
-		Skills:             freehireSplitCSV(in.Skills),
-		SkillsMode:         f.skillsMode,
-		IsTech:             f.isTech,
-		AiArchetype:        f.aiArchetype,
-		Collections:        freehireSplitCSV(in.Collections),
-		Reality:            f.reality,
-		Source:             freehireSplitCSV(in.Source),
-		CompanySlug:        freehireSplitCSV(in.CompanySlug),
-		EmploymentType:     f.employmentType,
-		Relocation:         f.relocation,
-		EnglishLevel:       f.englishLevel,
-		EducationLevel:     f.educationLevel,
-		PostingLanguage:    freehireSplitCSV(in.PostingLanguage),
-		Domains:            f.domains,
-		CompanyType:        f.companyType,
-		CompanySize:        f.companySize,
-		SalaryCurrency:     freehireSplitCSV(in.SalaryCurrency),
-		SalaryPeriod:       f.salaryPeriod,
-		VisaSponsorship:    freehireOpt(in.VisaSponsorship, freehire.NewOptBool),
-		SalaryMin:          freehireOpt(in.SalaryMin, freehire.NewOptInt),
-		SalaryMax:          freehireOpt(in.SalaryMax, freehire.NewOptInt),
-		ExperienceYearsMin: freehireOpt(in.ExperienceYearsMin, freehire.NewOptInt),
-		PostedWithinDays:   freehireOpt(in.PostedWithinDays, freehire.NewOptInt),
-	}, nil
-}
-
-func freehireCompaniesParams(in *freehireCompaniesInput) (freehire.SearchCompaniesParams, error) {
-	var err error
-	params := freehire.SearchCompaniesParams{
-		Q:             freehireOptStr(in.Q),
-		Limit:         freehireOpt(in.Limit, freehire.NewOptInt),
-		Offset:        freehireOpt(in.Offset, freehire.NewOptInt),
-		Collections:   freehireSplitCSV(in.Collections),
-		Regions:       freehireSplitCSV(in.Regions),
-		Countries:     freehireSplitCSV(in.Countries),
-		RemoteRegions: freehireSplitCSV(in.RemoteRegions),
-		Industries:    freehireSplitCSV(in.Industries),
-		Domains:       freehireSplitCSV(in.Domains),
-		Maturity:      freehireSplitCSV(in.Maturity),
-		YcBatch:       freehireSplitCSV(in.YcBatch),
-		YcStatus:      freehireSplitCSV(in.YcStatus),
-		YcStage:       freehireSplitCSV(in.YcStage),
-		YcFlags:       freehireSplitCSV(in.YcFlags),
-	}
-	freehireAssignEnums(&err, &params.CompanyType, in.CompanyType, "company_type")
-	freehireAssignEnums(&err, &params.CompanySize, in.CompanySize, "company_size")
-	freehireAssignOptEnum(&err, &params.Sort, in.Sort, "sort", freehire.NewOptSearchCompaniesSort)
-	return params, err
-}
-
 // freehireIgnoredParams turns upstream's dropped-parameter report into
 // an error. Upstream ignores a parameter no filter reads instead of
 // refusing it, and answers with the unfiltered catalogue — a result
@@ -424,16 +144,11 @@ func freehireCompaniesParams(in *freehireCompaniesInput) (freehire.SearchCompani
 // unfiltered page as if it were filtered is the one outcome worth
 // failing loudly over.
 func freehireIgnoredParams(ignored []freehire.IgnoredParam) error {
-	if len(ignored) == 0 {
+	err := freehire.IgnoredParamsError(ignored)
+	if err == nil {
 		return nil
 	}
-	names := mapSlice(ignored, func(p freehire.IgnoredParam) string {
-		if hint, ok := p.DidYouMean.Get(); ok {
-			return fmt.Sprintf("%s (did you mean %s?)", p.Param, hint)
-		}
-		return p.Param
-	})
-	return fmt.Errorf("freehire dropped %d parameter(s) and answered with an unfiltered result: %s — this openings-mcp build has drifted from freehire's openapi.yaml", len(ignored), strings.Join(names, ", "))
+	return fmt.Errorf("%w — this openings-mcp build has drifted from freehire's openapi.yaml", err)
 }
 
 // freehireDetailError names a record upstream does not hold, and leaves
@@ -445,43 +160,6 @@ func freehireDetailError(err error, kind, id string) error {
 		return fmt.Errorf("%s %q not found", kind, id)
 	}
 	return fmt.Errorf("%s %q: %w", kind, id, err)
-}
-
-// freehirePassthrough re-encodes one of the spec's open-ended objects as
-// a plain map. The spec names their fields but still allows extras, so
-// re-encoding forwards every key upstream sent rather than only the ones
-// this build knows about.
-func freehirePassthrough(v any) map[string]any {
-	raw, err := json.Marshal(v)
-	if err != nil {
-		return nil
-	}
-	var out map[string]any
-	if err := json.Unmarshal(raw, &out); err != nil || len(out) == 0 {
-		return nil
-	}
-	return out
-}
-
-func freehireOptPass[T any](v interface{ Get() (T, bool) }) map[string]any {
-	if item, ok := v.Get(); ok {
-		return freehirePassthrough(&item)
-	}
-	return nil
-}
-
-func freehireDate(v interface{ Get() (time.Time, bool) }) string {
-	if t, ok := v.Get(); ok {
-		return t.UTC().Format(time.DateOnly)
-	}
-	return ""
-}
-
-func freehireIntPtr(v interface{ Get() (int, bool) }) *int {
-	if n, ok := v.Get(); ok {
-		return &n
-	}
-	return nil
 }
 
 func freehireJobOf(j freehire.Job) freehireJob {
@@ -500,27 +178,25 @@ func freehireJobOf(j freehire.Job) freehireJob {
 		IsTech:            string(j.IsTech.Or("")),
 		Source:            j.Source.Or(""),
 		ExternalID:        j.ExternalID.Or(""),
-		PostedAt:          freehireDate(j.PostedAt),
-		CreatedAt:         freehireDate(j.CreatedAt),
-		UpdatedAt:         freehireDate(j.UpdatedAt),
-		LastSeenAt:        freehireDate(j.LastSeenAt),
-		ClosedAt:          freehireDate(j.ClosedAt),
-		EnrichedAt:        freehireDate(j.EnrichedAt),
-		EnrichmentVersion: freehireIntPtr(j.EnrichmentVersion),
-		ViewCount:         freehireIntPtr(j.ViewCount),
-		AppliedCount:      freehireIntPtr(j.AppliedCount),
-		UpvoteCount:       freehireIntPtr(j.UpvoteCount),
-		DownvoteCount:     freehireIntPtr(j.DownvoteCount),
+		PostedAt:          freehire.OptDate(j.PostedAt),
+		CreatedAt:         freehire.OptDate(j.CreatedAt),
+		UpdatedAt:         freehire.OptDate(j.UpdatedAt),
+		LastSeenAt:        freehire.OptDate(j.LastSeenAt),
+		ClosedAt:          freehire.OptDate(j.ClosedAt),
+		EnrichedAt:        freehire.OptDate(j.EnrichedAt),
+		EnrichmentVersion: freehire.OptPtr(j.EnrichmentVersion),
+		ViewCount:         freehire.OptPtr(j.ViewCount),
+		AppliedCount:      freehire.OptPtr(j.AppliedCount),
+		UpvoteCount:       freehire.OptPtr(j.UpvoteCount),
+		DownvoteCount:     freehire.OptPtr(j.DownvoteCount),
+		ManuallyAdded:     freehire.OptPtr(j.ManuallyAdded),
 		Description:       htmlToText(j.Description.Or("")),
-		Enrichment:        freehireOptPass(j.Enrichment),
-		Reality:           freehireOptPass(j.Reality),
-		Ghost:             freehireOptPass(j.Ghost),
+		Enrichment:        freehire.OptPassthrough(j.Enrichment),
+		Reality:           freehire.OptPassthrough(j.Reality),
+		Ghost:             freehire.OptPassthrough(j.Ghost),
 	}
 	if u, ok := j.URL.Get(); ok {
 		out.URL = u.String()
-	}
-	if added, ok := j.ManuallyAdded.Get(); ok {
-		out.ManuallyAdded = &added
 	}
 	return out
 }
@@ -534,9 +210,9 @@ func freehirePaginate(meta freehire.OptPaginationMeta) (freehirePagination, erro
 		return freehirePagination{}, err
 	}
 	return freehirePagination{
-		Total:  freehireIntPtr(m.Total),
-		Limit:  freehireIntPtr(m.Limit),
-		Offset: freehireIntPtr(m.Offset),
+		Total:  freehire.OptPtr(m.Total),
+		Limit:  freehire.OptPtr(m.Limit),
+		Offset: freehire.OptPtr(m.Offset),
 	}, nil
 }
 
@@ -552,8 +228,8 @@ func freehireSearchOutputOf(res *freehire.JobListEnvelope) (*freehireSearchOutpu
 func RegisterFreehire(s *mcp.Server, c *freehire.Client) {
 	addReadTool(s, "freehire_search_jobs", "Search freehire.me jobs",
 		"Search IT/tech jobs on freehire.me, a catalogue of over a million postings crawled from company ATS boards and job boards. Every filter and the sort run server-side. Resolve open-vocabulary values first: skills, category, role, source, collections, and countries come from freehire_get_job_facets; cities from freehire_search_cities; company_slug from freehire_search_companies. An unrecognized VALUE matches nothing rather than erroring, so a zero-result search usually means a bad value. Most of the catalogue is stale, so reality=['fresh'] is the cheapest quality filter. Complements search_jobs_by_company rather than replacing it — use this when the user names freehire or wants cross-company IT search.",
-		freehireSearchInputSchema, func(ctx context.Context, in *freehireSearchInput) (*freehireSearchOutput, error) {
-			params, err := freehireSearchParams(in)
+		freehireSearchInputSchema, func(ctx context.Context, in *freehire.SearchQuery) (*freehireSearchOutput, error) {
+			params, err := in.Params(nil)
 			if err != nil {
 				return nil, err
 			}
@@ -565,8 +241,8 @@ func RegisterFreehire(s *mcp.Server, c *freehire.Client) {
 		})
 	addReadTool(s, "freehire_get_job_facets", "Get freehire.me search facets",
 		"Get freehire.me's live filter vocabulary with counts. Call it before freehire_search_jobs whenever a value is uncertain — skills, category, role, source, collections, countries, and posting_language are open or generated vocabularies where a wrong value silently matches nothing. It takes the same filters as the search, so the counts describe the slice you are about to search. Narrow with facets= : the full answer runs to thousands of values across two dozen facets. Set disjunctive to see what a facet you already filtered on would return at its other values, which tells you which filter to relax. There is no company_slug distribution — use freehire_search_companies.",
-		freehireFacetsInputSchema, func(ctx context.Context, in *freehireFacetsInput) (*freehireFacetsOutput, error) {
-			params, err := freehireFacetsParams(in)
+		freehireFacetsInputSchema, func(ctx context.Context, in *freehire.FacetsQuery) (*freehireFacetsOutput, error) {
+			params, err := in.Params(nil)
 			if err != nil {
 				return nil, err
 			}
@@ -593,8 +269,8 @@ func RegisterFreehire(s *mcp.Server, c *freehire.Client) {
 		})
 	addReadTool(s, "freehire_search_companies", "Search freehire.me companies",
 		"Search companies that currently have at least one open role on freehire.me, most active first. Use it to resolve a company name to the company_slug that freehire_search_jobs filters on — names are not slugs, 'Altinity, Inc.' is altinity-inc — or to find companies by collection, industry, geography, type, size, maturity, or Y Combinator batch. Several companies can share a name; compare job_count before picking. The industries, maturity, and yc_* vocabularies have no facet endpoint, so read real values off a known company with freehire_get_company_detail first.",
-		freehireCompaniesInputSchema, func(ctx context.Context, in *freehireCompaniesInput) (*freehireCompaniesOutput, error) {
-			params, err := freehireCompaniesParams(in)
+		freehireCompaniesInputSchema, func(ctx context.Context, in *freehire.CompaniesQuery) (*freehireCompaniesOutput, error) {
+			params, err := in.Params(nil)
 			if err != nil {
 				return nil, err
 			}
@@ -608,7 +284,7 @@ func RegisterFreehire(s *mcp.Server, c *freehire.Client) {
 			}
 			return &freehireCompaniesOutput{
 				freehirePagination: page,
-				Data:               mapSlice(res.Data, func(c freehire.CompanySummary) map[string]any { return freehirePassthrough(&c) }),
+				Data:               mapSlice(res.Data, func(c freehire.CompanySummary) map[string]any { return freehire.Passthrough(&c) }),
 			}, nil
 		})
 	addReadTool(s, "freehire_get_company_detail", "Get freehire.me company details",
@@ -619,23 +295,23 @@ func RegisterFreehire(s *mcp.Server, c *freehire.Client) {
 			}
 			res, err := c.GetCompany(ctx, freehire.GetCompanyParams{
 				Slug:   in.CompanySlug,
-				Limit:  freehireOpt(in.Limit, freehire.NewOptInt),
-				Offset: freehireOpt(in.Offset, freehire.NewOptInt),
+				Limit:  freehire.OptFrom(in.Limit, freehire.NewOptInt),
+				Offset: freehire.OptFrom(in.Offset, freehire.NewOptInt),
 			})
 			if err != nil {
 				return nil, freehireDetailError(err, "company", in.CompanySlug)
 			}
-			out := &freehireCompanyDetailOutput{Company: freehireOptPass(res.Data.Company), Jobs: mapSlice(res.Data.Jobs, freehireJobOf)}
-			if avail, ok := res.Data.ReferralAvailable.Get(); ok {
-				out.ReferralAvailable = &avail
-			}
-			return out, nil
+			return &freehireCompanyDetailOutput{
+				Company:           freehire.OptPassthrough(res.Data.Company),
+				Jobs:              mapSlice(res.Data.Jobs, freehireJobOf),
+				ReferralAvailable: freehire.OptPtr(res.Data.ReferralAvailable),
+			}, nil
 		})
 	addMappedReadTool(s, "freehire_search_cities", "Resolve freehire.me city names",
 		"Resolve a city name to the canonical value freehire_search_jobs's cities filter expects. The filter holds display names such as London or Berlin and matches nothing on a near miss, so resolve here first. City names are not unique — London exists in both gb and ca — and the cities filter carries no country qualifier, so pair it with countries only if you accept that the two widen the search together rather than narrowing it.",
 		freehireCitiesInputSchema,
 		func(in *freehireCitiesInput) (freehire.SearchCitiesParams, error) {
-			return freehire.SearchCitiesParams{Q: freehireOptStr(in.Q), Country: freehireOptStr(in.Country)}, nil
+			return freehire.SearchCitiesParams{Q: freehire.OptStr(in.Q), Country: freehire.OptStr(in.Country)}, nil
 		},
 		c.SearchCities, func(res *freehire.SearchCitiesOK) *freehireCitiesOutput {
 			return &freehireCitiesOutput{Data: mapSlice(res.Data, func(city freehire.CityMatch) freehireCity {

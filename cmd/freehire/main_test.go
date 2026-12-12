@@ -128,15 +128,15 @@ func TestSearchAndFacetsParams(t *testing.T) {
 }
 
 func TestCompaniesAndHelpers(t *testing.T) {
-	assert.Nil(t, splitCSV(""))
-	assert.Equal(t, []string{"go", "rust"}, splitCSV("go,rust"))
-	assert.Equal(t, []string{"go", "rust"}, splitCSV(" go, rust "))
-	assert.Equal(t, []string{"go"}, splitCSV("go,,"))
+	assert.Nil(t, freehire.SplitCSV(""))
+	assert.Equal(t, []string{"go", "rust"}, freehire.SplitCSV("go,rust"))
+	assert.Equal(t, []string{"go", "rust"}, freehire.SplitCSV(" go, rust "))
+	assert.Equal(t, []string{"go"}, freehire.SplitCSV("go,,"))
 
-	assert.False(t, optTristateBool("").Set)
-	require.True(t, optTristateBool("false").Set)
-	assert.False(t, optTristateBool("false").Value)
-	assert.True(t, optTristateBool("true").Or(false))
+	assert.Nil(t, boolPtr(""))
+	require.NotNil(t, boolPtr("false"))
+	assert.False(t, *boolPtr("false"))
+	assert.True(t, *boolPtr("true"))
 
 	cp, err := companiesParams(companiesOpts{
 		q:           "adria",
@@ -165,8 +165,8 @@ func TestCompaniesAndHelpers(t *testing.T) {
 		YcFlags:     []string{"top_company", "hiring"},
 	}, cp)
 
-	assert.NoError(t, ignoredParams(nil))
-	ignErr := ignoredParams([]freehire.IgnoredParam{{Param: "country", DidYouMean: freehire.NewOptString("countries")}, {Param: "skil"}})
+	assert.NoError(t, freehire.IgnoredParamsError(nil))
+	ignErr := freehire.IgnoredParamsError([]freehire.IgnoredParam{{Param: "country", DidYouMean: freehire.NewOptString("countries")}, {Param: "skil"}})
 	require.ErrorContains(t, ignErr, "dropped 2 parameter(s)")
 	assert.ErrorContains(t, ignErr, "country (did you mean countries?)")
 	assert.ErrorContains(t, ignErr, "skil")
@@ -203,7 +203,7 @@ func TestCompaniesAndHelpers(t *testing.T) {
 
 	var reality freehire.Reality
 	require.NoError(t, reality.UnmarshalJSON([]byte(`{"class":"fresh","brand_new_signal":true}`)))
-	out := passthrough(&reality)
+	out := freehire.Passthrough(&reality)
 	assert.Equal(t, "fresh", out["class"])
 	assert.Equal(t, true, out["brand_new_signal"])
 	assert.Empty(t, renderHTML(""))

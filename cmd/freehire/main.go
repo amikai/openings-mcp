@@ -34,10 +34,8 @@ import (
 	"maps"
 	"net/http"
 	"os"
-	"reflect"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/peterbourgon/ff/v4"
 
@@ -150,7 +148,7 @@ func main() {
 					return err
 				}
 				meta := res.Meta.Value
-				if err := ignoredParams(meta.IgnoredParams); err != nil {
+				if err := freehire.IgnoredParamsError(meta.IgnoredParams); err != nil {
 					return err
 				}
 				jobs := summarizeAll(res.Data)
@@ -160,7 +158,7 @@ func main() {
 						Limit  *int      `json:"limit,omitempty"`
 						Offset *int      `json:"offset,omitempty"`
 						Jobs   []jobJSON `json:"jobs"`
-					}{optPtr[int](meta.Total), optPtr[int](meta.Limit), optPtr[int](meta.Offset), jobs})
+					}{freehire.OptPtr[int](meta.Total), freehire.OptPtr[int](meta.Limit), freehire.OptPtr[int](meta.Offset), jobs})
 				}
 				fmt.Printf("freehire jobs (total: %d, offset %d, limit %d)\n\n", meta.Total.Or(0), meta.Offset.Or(0), meta.Limit.Or(0))
 				return printJobs(jobs)
@@ -182,7 +180,7 @@ func main() {
 				if err != nil {
 					return err
 				}
-				if err := ignoredParams(res.Meta.Value.IgnoredParams); err != nil {
+				if err := freehire.IgnoredParamsError(res.Meta.Value.IgnoredParams); err != nil {
 					return err
 				}
 				out := struct {
@@ -247,18 +245,18 @@ func main() {
 					return err
 				}
 				meta := res.Meta.Value
-				if err := ignoredParams(meta.IgnoredParams); err != nil {
+				if err := freehire.IgnoredParamsError(meta.IgnoredParams); err != nil {
 					return err
 				}
 				if *format == "json" {
 					companies := make([]map[string]any, 0, len(res.Data))
 					for _, co := range res.Data {
-						companies = append(companies, passthrough(&co))
+						companies = append(companies, freehire.Passthrough(&co))
 					}
 					return cli.PrintJSON(struct {
 						Total     *int             `json:"total,omitempty"`
 						Companies []map[string]any `json:"companies"`
-					}{optPtr[int](meta.Total), companies})
+					}{freehire.OptPtr[int](meta.Total), companies})
 				}
 				fmt.Printf("freehire companies (total: %d)\n\n", meta.Total.Or(0))
 				for i, co := range res.Data {
@@ -282,23 +280,20 @@ func main() {
 				}
 				res, err := c.GetCompany(ctx, freehire.GetCompanyParams{
 					Slug:   *slug,
-					Limit:  optInt(*limit),
-					Offset: optInt(*offset),
+					Limit:  freehire.OptFrom(intPtr(*limit), freehire.NewOptInt),
+					Offset: freehire.OptFrom(intPtr(*offset), freehire.NewOptInt),
 				})
 				if err != nil {
 					return fmt.Errorf("company %q: %w", *slug, err)
 				}
-				var profile map[string]any
-				if co, ok := res.Data.Company.Get(); ok {
-					profile = passthrough(&co)
-				}
+				profile := freehire.OptPassthrough(res.Data.Company)
 				jobs := summarizeAll(res.Data.Jobs)
 				if *format == "json" {
 					return cli.PrintJSON(struct {
 						Company           map[string]any `json:"company"`
 						Jobs              []jobJSON      `json:"jobs"`
 						ReferralAvailable *bool          `json:"referral_available,omitempty"`
-					}{profile, jobs, optPtr[bool](res.Data.ReferralAvailable)})
+					}{profile, jobs, freehire.OptPtr[bool](res.Data.ReferralAvailable)})
 				}
 				fmt.Printf("freehire company %s\n\n", *slug)
 				for _, k := range slices.Sorted(maps.Keys(profile)) {
@@ -319,7 +314,7 @@ func main() {
 			q := fs.StringLong("q", "", "city name prefix or substring")
 			country := fs.StringLong("country", "", "lowercase ISO 3166-1 alpha-2 code, e.g. gb")
 			return func(ctx context.Context, c *freehire.Client) error {
-				res, err := c.SearchCities(ctx, freehire.SearchCitiesParams{Q: optString(*q), Country: optString(*country)})
+				res, err := c.SearchCities(ctx, freehire.SearchCitiesParams{Q: freehire.OptStr(*q), Country: freehire.OptStr(*country)})
 				if err != nil {
 					return err
 				}
@@ -379,198 +374,108 @@ type companiesOpts struct {
 	limit, offset                                                int
 }
 
-func splitCSV(s string) []string {
-	var out []string
-	for p := range strings.SplitSeq(s, ",") {
-		if p = strings.TrimSpace(p); p != "" {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
-// enumSlug is the shape ogen gives every enum in the spec: a string type
-// that validates itself against the spec's value list.
-type enumSlug interface {
-	~string
-	Validate() error
-}
-
-func enumCSV[T enumSlug](s, flag string, errp *error) []T {
-	if *errp != nil {
+// intPtr turns the CLI's negative "unset" sentinel into a nil pointer.
+func intPtr(v int) *int {
+	if v < 0 {
 		return nil
 	}
-	var out []T
-	for _, p := range splitCSV(s) {
-		item := T(p)
-		if err := item.Validate(); err != nil {
-			*errp = fmt.Errorf("invalid --%s %q: %w", flag, p, err)
-			return nil
-		}
-		out = append(out, item)
-	}
-	return out
+	return &v
 }
 
-func optEnum[T enumSlug, O any](s, flag string, wrap func(T) O, errp *error) O {
-	var zero O
-	if *errp != nil || s == "" {
-		return zero
-	}
-	v := T(s)
-	if err := v.Validate(); err != nil {
-		*errp = fmt.Errorf("invalid --%s %q: %w", flag, s, err)
-		return zero
-	}
-	return wrap(v)
-}
-
-func optInt(v int) freehire.OptInt {
-	if v < 0 {
-		return freehire.OptInt{}
-	}
-	return freehire.NewOptInt(v)
-}
-
-func optString(v string) freehire.OptString {
-	if v == "" {
-		return freehire.OptString{}
-	}
-	return freehire.NewOptString(v)
-}
-
-// optTristateBool reads the "", "true", "false" flag domain. An unset
-// flag must stay absent: upstream treats visa_sponsorship=false as a
-// stated value, not as "unknown".
-func optTristateBool(v string) freehire.OptBool {
+// boolPtr reads the "", "true", "false" flag domain. An unset flag must
+// stay absent: upstream treats visa_sponsorship=false as a stated value,
+// not as "unknown".
+func boolPtr(v string) *bool {
 	switch v {
 	case "true":
-		return freehire.NewOptBool(true)
+		return new(true)
 	case "false":
-		return freehire.NewOptBool(false)
+		return new(false)
 	}
-	return freehire.OptBool{}
+	return nil
+}
+
+func flagName(field string) string { return "--" + strings.ReplaceAll(field, "_", "-") }
+
+func (f *filterFlags) filters() freehire.Filters {
+	return freehire.Filters{
+		Q:                  *f.q,
+		Regions:            freehire.SplitCSV(*f.regions),
+		Countries:          *f.countries,
+		Cities:             *f.cities,
+		WorkMode:           freehire.SplitCSV(*f.workMode),
+		Category:           *f.category,
+		Role:               *f.role,
+		Seniority:          freehire.SplitCSV(*f.seniority),
+		Skills:             *f.skills,
+		SkillsMode:         *f.skillsMode,
+		IsTech:             freehire.SplitCSV(*f.isTech),
+		AIArchetype:        freehire.SplitCSV(*f.aiArchetype),
+		Collections:        *f.collections,
+		Reality:            freehire.SplitCSV(*f.reality),
+		Source:             *f.source,
+		CompanySlug:        *f.companySlug,
+		EmploymentType:     freehire.SplitCSV(*f.employmentType),
+		Relocation:         freehire.SplitCSV(*f.relocation),
+		EnglishLevel:       freehire.SplitCSV(*f.englishLevel),
+		EducationLevel:     freehire.SplitCSV(*f.educationLevel),
+		PostingLanguage:    *f.postingLanguage,
+		Domains:            freehire.SplitCSV(*f.domains),
+		CompanyType:        freehire.SplitCSV(*f.companyType),
+		CompanySize:        freehire.SplitCSV(*f.companySize),
+		SalaryCurrency:     *f.salaryCurrency,
+		SalaryPeriod:       freehire.SplitCSV(*f.salaryPeriod),
+		VisaSponsorship:    boolPtr(*f.visaSponsorship),
+		SalaryMin:          intPtr(*f.salaryMin),
+		SalaryMax:          intPtr(*f.salaryMax),
+		ExperienceYearsMin: intPtr(*f.experienceYearsMin),
+		PostedWithinDays:   intPtr(*f.postedWithinDays),
+	}
 }
 
 func searchParams(o searchOpts) (freehire.SearchJobsParams, error) {
-	f, err := o.filters, error(nil)
-	return freehire.SearchJobsParams{
-		Q:                  optString(*f.q),
-		Limit:              optInt(o.limit),
-		Offset:             optInt(o.offset),
-		Sort:               optEnum(o.sortField, "sort", freehire.NewOptSort, &err),
-		Order:              optEnum(o.order, "order", freehire.NewOptOrder, &err),
-		Regions:            enumCSV[freehire.RegionsItem](*f.regions, "regions", &err),
-		Countries:          splitCSV(*f.countries),
-		Cities:             splitCSV(*f.cities),
-		WorkMode:           enumCSV[freehire.WorkModeItem](*f.workMode, "work-mode", &err),
-		Category:           splitCSV(*f.category),
-		Role:               splitCSV(*f.role),
-		Seniority:          enumCSV[freehire.SeniorityItem](*f.seniority, "seniority", &err),
-		Skills:             splitCSV(*f.skills),
-		SkillsMode:         optEnum(*f.skillsMode, "skills-mode", freehire.NewOptSkillsMode, &err),
-		IsTech:             enumCSV[freehire.IsTechItem](*f.isTech, "is-tech", &err),
-		AiArchetype:        enumCSV[freehire.AIArchetypeItem](*f.aiArchetype, "ai-archetype", &err),
-		Collections:        splitCSV(*f.collections),
-		Reality:            enumCSV[freehire.RealityItem](*f.reality, "reality", &err),
-		Source:             splitCSV(*f.source),
-		CompanySlug:        splitCSV(*f.companySlug),
-		EmploymentType:     enumCSV[freehire.EmploymentTypeItem](*f.employmentType, "employment-type", &err),
-		Relocation:         enumCSV[freehire.RelocationItem](*f.relocation, "relocation", &err),
-		EnglishLevel:       enumCSV[freehire.EnglishLevelItem](*f.englishLevel, "english-level", &err),
-		EducationLevel:     enumCSV[freehire.EducationLevelItem](*f.educationLevel, "education-level", &err),
-		PostingLanguage:    splitCSV(*f.postingLanguage),
-		Domains:            enumCSV[freehire.DomainsItem](*f.domains, "domains", &err),
-		CompanyType:        enumCSV[freehire.CompanyTypeItem](*f.companyType, "company-type", &err),
-		CompanySize:        enumCSV[freehire.CompanySizeItem](*f.companySize, "company-size", &err),
-		SalaryCurrency:     splitCSV(*f.salaryCurrency),
-		SalaryPeriod:       enumCSV[freehire.SalaryPeriodItem](*f.salaryPeriod, "salary-period", &err),
-		VisaSponsorship:    optTristateBool(*f.visaSponsorship),
-		SalaryMin:          optInt(*f.salaryMin),
-		SalaryMax:          optInt(*f.salaryMax),
-		ExperienceYearsMin: optInt(*f.experienceYearsMin),
-		PostedWithinDays:   optInt(*f.postedWithinDays),
-		RegionsExclude:     splitCSV(o.regionsExclude),
-		CountriesExclude:   splitCSV(o.countriesExclude),
-		WorkModeExclude:    splitCSV(o.workModeExclude),
-		SkillsExclude:      splitCSV(o.skillsExclude),
-		SourceExclude:      splitCSV(o.sourceExclude),
-		CompanySlugExclude: splitCSV(o.companySlugExclude),
-	}, err
+	q := freehire.SearchQuery{
+		Filters:            o.filters.filters(),
+		Sort:               o.sortField,
+		Order:              o.order,
+		Limit:              intPtr(o.limit),
+		Offset:             intPtr(o.offset),
+		RegionsExclude:     o.regionsExclude,
+		CountriesExclude:   o.countriesExclude,
+		WorkModeExclude:    o.workModeExclude,
+		SkillsExclude:      o.skillsExclude,
+		SourceExclude:      o.sourceExclude,
+		CompanySlugExclude: o.companySlugExclude,
+	}
+	return q.Params(flagName)
 }
 
 func facetsParams(f *filterFlags, facets string, disjunctive bool) (freehire.GetJobFacetsParams, error) {
-	sp, err := searchParams(searchOpts{filters: f, limit: unsetInt, offset: unsetInt})
-	if err != nil {
-		return freehire.GetJobFacetsParams{}, err
-	}
-	fp := freehire.GetJobFacetsParams{Facets: optString(facets), Disjunctive: freehire.NewOptBool(disjunctive)}
-	src, dst := reflect.ValueOf(sp), reflect.ValueOf(&fp).Elem()
-	for i := 0; i < dst.NumField(); i++ {
-		if f := src.FieldByName(dst.Type().Field(i).Name); f.IsValid() {
-			dst.Field(i).Set(f)
-		}
-	}
-	return fp, nil
+	q := freehire.FacetsQuery{Filters: f.filters(), Facets: facets, Disjunctive: &disjunctive}
+	return q.Params(flagName)
 }
 
 func companiesParams(o companiesOpts) (freehire.SearchCompaniesParams, error) {
-	var err error
-	return freehire.SearchCompaniesParams{
-		Q:             optString(o.q),
-		Limit:         optInt(o.limit),
-		Offset:        optInt(o.offset),
-		Sort:          optEnum(o.sortField, "sort", freehire.NewOptSearchCompaniesSort, &err),
-		Collections:   splitCSV(o.collections),
-		Regions:       splitCSV(o.regions),
-		Countries:     splitCSV(o.countries),
-		RemoteRegions: splitCSV(o.remoteRegions),
-		Industries:    splitCSV(o.industries),
-		Domains:       splitCSV(o.domains),
-		CompanyType:   enumCSV[freehire.SearchCompaniesCompanyTypeItem](o.companyType, "company-type", &err),
-		CompanySize:   enumCSV[freehire.SearchCompaniesCompanySizeItem](o.companySize, "company-size", &err),
-		Maturity:      splitCSV(o.maturity),
-		YcBatch:       splitCSV(o.ycBatch),
-		YcStatus:      splitCSV(o.ycStatus),
-		YcStage:       splitCSV(o.ycStage),
-		YcFlags:       splitCSV(o.ycFlags),
-	}, err
-}
-
-// ignoredParams turns upstream's dropped-parameter report into an error.
-// A parameter no filter reads is ignored rather than refused, and the
-// answer is the whole catalogue — which prints exactly like a search that
-// legitimately matched everything.
-func ignoredParams(ignored []freehire.IgnoredParam) error {
-	if len(ignored) == 0 {
-		return nil
+	q := freehire.CompaniesQuery{
+		Q:             o.q,
+		Limit:         intPtr(o.limit),
+		Offset:        intPtr(o.offset),
+		Sort:          o.sortField,
+		Collections:   o.collections,
+		Regions:       o.regions,
+		Countries:     o.countries,
+		RemoteRegions: o.remoteRegions,
+		Industries:    o.industries,
+		Domains:       o.domains,
+		CompanyType:   freehire.SplitCSV(o.companyType),
+		CompanySize:   freehire.SplitCSV(o.companySize),
+		Maturity:      o.maturity,
+		YcBatch:       o.ycBatch,
+		YcStatus:      o.ycStatus,
+		YcStage:       o.ycStage,
+		YcFlags:       o.ycFlags,
 	}
-	names := make([]string, len(ignored))
-	for i, p := range ignored {
-		names[i] = p.Param
-		if hint, ok := p.DidYouMean.Get(); ok {
-			names[i] += fmt.Sprintf(" (did you mean %s?)", hint)
-		}
-	}
-	return fmt.Errorf("freehire dropped %d parameter(s) and answered with an unfiltered result: %s", len(ignored), strings.Join(names, ", "))
-}
-
-func optDate(v interface{ Get() (time.Time, bool) }) string {
-	if t, ok := v.Get(); ok {
-		return t.UTC().Format(time.DateOnly)
-	}
-	return ""
-}
-
-// passthrough re-encodes one of the spec's open-ended objects as a plain
-// map. The spec names their fields but still allows extras, so
-// re-encoding forwards every key upstream sent.
-func passthrough(v json.Marshaler) map[string]any {
-	var out map[string]any
-	if raw, err := v.MarshalJSON(); err == nil && json.Unmarshal(raw, &out) == nil && len(out) > 0 {
-		return out
-	}
-	return nil
+	return q.Params(flagName)
 }
 
 func renderHTML(html string) string { return cli.HTMLToText(html) }
@@ -609,13 +514,6 @@ type jobJSON struct {
 	URL               string         `json:"url,omitempty"`
 }
 
-func optPtr[T any](v interface{ Get() (T, bool) }) *T {
-	if val, ok := v.Get(); ok {
-		return &val
-	}
-	return nil
-}
-
 func summarize(j freehire.Job) jobJSON {
 	out := jobJSON{
 		Slug:              j.PublicSlug,
@@ -632,31 +530,25 @@ func summarize(j freehire.Job) jobJSON {
 		IsTech:            string(j.IsTech.Or("")),
 		Source:            j.Source.Or(""),
 		ExternalID:        j.ExternalID.Or(""),
-		ManuallyAdded:     optPtr[bool](j.ManuallyAdded),
-		PostedAt:          optDate(j.PostedAt),
-		CreatedAt:         optDate(j.CreatedAt),
-		UpdatedAt:         optDate(j.UpdatedAt),
-		LastSeenAt:        optDate(j.LastSeenAt),
-		ClosedAt:          optDate(j.ClosedAt),
-		EnrichedAt:        optDate(j.EnrichedAt),
-		EnrichmentVersion: optPtr[int](j.EnrichmentVersion),
-		ViewCount:         optPtr[int](j.ViewCount),
-		AppliedCount:      optPtr[int](j.AppliedCount),
-		UpvoteCount:       optPtr[int](j.UpvoteCount),
-		DownvoteCount:     optPtr[int](j.DownvoteCount),
+		ManuallyAdded:     freehire.OptPtr[bool](j.ManuallyAdded),
+		PostedAt:          freehire.OptDate(j.PostedAt),
+		CreatedAt:         freehire.OptDate(j.CreatedAt),
+		UpdatedAt:         freehire.OptDate(j.UpdatedAt),
+		LastSeenAt:        freehire.OptDate(j.LastSeenAt),
+		ClosedAt:          freehire.OptDate(j.ClosedAt),
+		EnrichedAt:        freehire.OptDate(j.EnrichedAt),
+		EnrichmentVersion: freehire.OptPtr[int](j.EnrichmentVersion),
+		ViewCount:         freehire.OptPtr[int](j.ViewCount),
+		AppliedCount:      freehire.OptPtr[int](j.AppliedCount),
+		UpvoteCount:       freehire.OptPtr[int](j.UpvoteCount),
+		DownvoteCount:     freehire.OptPtr[int](j.DownvoteCount),
+		Enrichment:        freehire.OptPassthrough(j.Enrichment),
+		Reality:           freehire.OptPassthrough(j.Reality),
+		Ghost:             freehire.OptPassthrough(j.Ghost),
 		Description:       renderHTML(j.Description.Or("")),
 	}
 	if u, ok := j.URL.Get(); ok {
 		out.URL = u.String()
-	}
-	if e, ok := j.Enrichment.Get(); ok {
-		out.Enrichment = passthrough(&e)
-	}
-	if r, ok := j.Reality.Get(); ok {
-		out.Reality = passthrough(&r)
-	}
-	if g, ok := j.Ghost.Get(); ok {
-		out.Ghost = passthrough(&g)
 	}
 	return out
 }
