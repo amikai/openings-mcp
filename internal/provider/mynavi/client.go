@@ -1,16 +1,79 @@
+// Package mynavi reads public Mynavi Tenshoku (マイナビ転職) job listings and
+// posting details from https://tenshoku.mynavi.jp. Mynavi publishes no
+// official API; this surface was reverse-engineered from live traffic
+// (2026-07-18). Both endpoints are server-side rendered HTML with no
+// auth, cookie, or fingerprint gate; robots.txt allows both paths.
+//
+// # Search: the /list/ path-token DSL
+//
+// Filters are URL path segments, not query parameters, combinable in any
+// order under /list/ (the client emits min/kw/pg to match the site's own
+// URLs):
+//
+//   - kw{keywords} — free text; space-separated terms AND together,
+//     Japanese and Latin terms both work. A literal "/" cannot be
+//     expressed: its escaped form is HTTP 404 upstream, so the client
+//     rejects it with a clearer error first.
+//   - min{NNNN} — first-year-income (初年度年収) floor in units of 10,000
+//     JPY, zero-padded to 4 digits. Only the fixed steps in [MinSalaries]
+//     are valid; anything else is HTTP 404 upstream (also rejected
+//     client-side).
+//   - pg{N} — 1-based page. Page 1 is expressed by omitting the segment.
+//     A page past the last one is HTTP 200 with zero cassettes, not an
+//     error.
+//
+// A full page carries 50 job cassettes; the total match count is rendered
+// on the page. A zero-hit search is HTTP 200 with count 0 and no
+// cassettes (no recommend/PR cards are injected in their place).
+//
+// Unknown /list/ segments are a clean HTTP 404 — with one trap: an
+// unknown path prefix (e.g. /tokyo/list/...) is HTTP 200 but silently
+// serves an unfiltered legacy Shift_JIS page with different markup and
+// all ~55k jobs. The parser guards against ever reading such a page as
+// results by erroring when the result counter is missing.
+//
+// # Detail: /jobinfo-{a}-{b}-{c}-{d}/
+//
+// The four hyphen-separated numbers from a search result's [Job.ID] are
+// the canonical posting ID; treat the whole string as opaque. The page
+// embeds a complete schema.org JobPosting JSON-LD block (alongside a
+// BreadcrumbList one — parsing selects by @type), so detail extraction is
+// structured-data parsing, not CSS scraping. Postings expire:
+// validThrough is typically ~4 weeks after datePosted, after which the
+// URL is a clean HTTP 404.
+//
+// # Verified but deliberately unsupported
+//
+//   - Regional editions (/hokkaido/list/... and 11 more region slugs,
+//     with prefecture p{NN} / city c{NNNNN} sub-tokens): functional, but
+//     they render a separate legacy Shift_JIS template that would need a
+//     second parser. Put place names in the keywords instead.
+//   - Sort (?soff=ficf|pv): present in the results page's markup, but a
+//     plain GET returns the identical default order (confirmed by
+//     comparing full first pages), so it is not exposed.
+//   - The /search/list/ POST form (structured filters): responds 302
+//     into a session-backed flow; the stateless GET DSL above is the
+//     robots-allowed surface.
 package mynavi
 
 import (
+	"bytes"
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/PuerkitoBio/goquery"
+	"github.com/amikai/openings-mcp/internal/provider/httpx"
+	"golang.org/x/net/html"
+	"golang.org/x/net/html/atom"
 )
 
 // minSalaries are the first-year annual-salary floors (初年度年収) the
@@ -22,6 +85,12 @@ var minSalaries = []int{
 	800, 900, 1000, 1100, 1200, 1300, 1400, 1500,
 }
 
+var (
+	jobIDPattern         = regexp.MustCompile(`^\d+-\d+-\d+-\d+$`)
+	jobIDFromHrefPattern = regexp.MustCompile(`jobinfo-(\d+-\d+-\d+-\d+)`)
+	blankLinePattern     = regexp.MustCompile(`\n{3,}`)
+)
+
 type Client struct {
 	httpClient *http.Client
 	baseURL    string
@@ -30,11 +99,8 @@ type Client struct {
 // NewClient builds a Client. When httpClient is nil, http.DefaultClient is
 // used. Mynavi needs no cookies or session warm-up.
 func NewClient(baseURL string, httpClient *http.Client) *Client {
-	if httpClient == nil {
-		httpClient = http.DefaultClient
-	}
 	return &Client{
-		httpClient: httpClient,
+		httpClient: cmp.Or(httpClient, http.DefaultClient),
 		baseURL:    baseURL,
 	}
 }
@@ -109,8 +175,6 @@ type JobDetailResponse struct {
 	WorkHours              string
 	JobBenefits            string
 }
-
-var jobIDPattern = regexp.MustCompile(`^\d+-\d+-\d+-\d+$`)
 
 func (c *Client) jobsURL(r *JobsRequest) (string, error) {
 	u, err := url.Parse(c.baseURL)
@@ -187,32 +251,222 @@ func (c *Client) JobDetail(ctx context.Context, jobID string) (*JobDetailRespons
 }
 
 func (c *Client) getHTML(ctx context.Context, rawURL string) (*goquery.Document, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	data, code, err := httpx.Do(ctx, c.httpClient, http.MethodGet, rawURL, nil, map[string]string{
+		"Accept":          "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+		"Accept-Language": "ja,en;q=0.9",
+		"User-Agent":      httpx.BrowserUA,
+	})
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-	req.Header.Set("Accept-Language", "ja,en;q=0.9")
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	switch resp.StatusCode {
-	case http.StatusOK:
-		// continue
-	case http.StatusNotFound:
+	if code == http.StatusNotFound {
 		return nil, errors.New("HTTP 404: no such page — an expired/unknown job id, or a filter value the site does not accept")
-	default:
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-
-	doc, err := goquery.NewDocumentFromReader(resp.Body)
+	if code != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d", code)
+	}
+	doc, err := goquery.NewDocumentFromReader(bytes.NewReader(data))
 	if err != nil {
 		return nil, fmt.Errorf("parse html: %w", err)
 	}
 	return doc, nil
+}
+
+// parseJobsHTML parses the total hit count and job cassettes out of a
+// /list/ results page. A page with no result counter is not a results page
+// at all (selector drift, or the legacy fallback page the site serves for
+// malformed URL prefixes) and must error rather than read as zero results.
+func parseJobsHTML(doc *goquery.Document) (*JobsResponse, error) {
+	numText := strings.TrimSpace(doc.Find("p.result__num em").First().Text())
+	if numText == "" {
+		return nil, errors.New("unrecognized search response: no result counter on page")
+	}
+	total, err := strconv.Atoi(numText)
+	if err != nil {
+		return nil, fmt.Errorf("unrecognized search response: result counter %q is not a number", numText)
+	}
+	var jobs []Job
+	for _, card := range doc.Find("div.cassetteRecruit__content").EachIter() {
+		var job Job
+		// h3.cassetteRecruit__name reads "{company name} | {catch copy}".
+		co, cc, _ := strings.Cut(strings.TrimSpace(card.Find("h3.cassetteRecruit__name").First().Text()), " | ")
+		job.Company = strings.TrimSpace(co)
+		job.CatchCopy = strings.TrimSpace(cc)
+		if a := card.Find("p.cassetteRecruit__copy a").First(); a.Length() > 0 {
+			job.Title = strings.TrimSpace(a.Text())
+			if m := jobIDFromHrefPattern.FindStringSubmatch(a.AttrOr("href", "")); m != nil {
+				job.ID = m[1]
+			}
+		}
+		job.EmploymentStatus = strings.TrimSpace(card.Find("span.labelEmploymentStatus").First().Text())
+		for _, s := range card.Find("span.labelCondition").EachIter() {
+			if t := strings.TrimSpace(s.Text()); t != "" {
+				job.Conditions = append(job.Conditions, t)
+			}
+		}
+		fields := map[string]*string{
+			"仕事内容":   &job.Description,
+			"対象となる方": &job.Target,
+			"勤務地":    &job.Location,
+			"給与":     &job.Salary,
+			"初年度年収":  &job.FirstYearIncome,
+		}
+		for _, row := range card.Find("table.tableCondition tr").EachIter() {
+			if dst := fields[strings.TrimSpace(row.Find("th.tableCondition__head").First().Text())]; dst != nil {
+				*dst = strings.TrimSpace(row.Find("td.tableCondition__body").First().Text())
+			}
+		}
+		job.UpdatedDate = strings.TrimSpace(card.Find("p.cassetteRecruit__updateDate span").First().Text())
+		job.EndDate = strings.TrimSpace(card.Find("p.cassetteRecruit__endDate span").First().Text())
+		if job.ID != "" && job.Title != "" {
+			jobs = append(jobs, job)
+		}
+	}
+	return &JobsResponse{Total: total, Jobs: jobs}, nil
+}
+
+// oneOrMany accepts both a bare JSON object and an array of them.
+type oneOrMany[T any] []T
+
+func (o *oneOrMany[T]) UnmarshalJSON(data []byte) error {
+	if data = bytes.TrimSpace(data); len(data) > 0 && data[0] == '[' {
+		return json.Unmarshal(data, (*[]T)(o))
+	}
+	var one T
+	if err := json.Unmarshal(data, &one); err != nil {
+		return err
+	}
+	*o = []T{one}
+	return nil
+}
+
+// flexString accepts both a JSON string and a bare number.
+type flexString string
+
+func (f *flexString) UnmarshalJSON(data []byte) error {
+	if data = bytes.TrimSpace(data); len(data) > 0 && data[0] == '"' {
+		return json.Unmarshal(data, (*string)(f))
+	}
+	*f = flexString(data)
+	return nil
+}
+
+// parseJobDetailHTML extracts the JobPosting JSON-LD from a detail page.
+// The page carries a second JSON-LD block (a BreadcrumbList), so blocks are
+// selected by @type, not position.
+func parseJobDetailHTML(doc *goquery.Document, id string) (*JobDetailResponse, error) {
+	// jobPostingLD mirrors the detail page's schema.org JobPosting JSON-LD.
+	// String-or-number and object-or-array shapes use tolerant types so a
+	// posting that serializes differently doesn't fail the whole parse.
+	type jobPostingLD struct {
+		Type               string `json:"@type"`
+		Title              string `json:"title"`
+		Description        string `json:"description"`
+		EmploymentType     string `json:"employmentType"`
+		Industry           string `json:"industry"`
+		OccupationalCat    string `json:"occupationalCategory"`
+		DatePosted         string `json:"datePosted"`
+		ValidThrough       string `json:"validThrough"`
+		URL                string `json:"url"`
+		ExperienceRequired string `json:"experienceRequirements"`
+		WorkHours          string `json:"workHours"`
+		JobBenefits        string `json:"jobBenefits"`
+		HiringOrganization struct {
+			Name   string `json:"name"`
+			SameAs string `json:"sameAs"`
+		} `json:"hiringOrganization"`
+		JobLocation oneOrMany[struct {
+			Address struct {
+				Region   string `json:"addressRegion"`
+				Locality string `json:"addressLocality"`
+			} `json:"address"`
+		}] `json:"jobLocation"`
+		BaseSalary struct {
+			Currency string `json:"currency"`
+			Value    struct {
+				MinValue flexString `json:"minValue"`
+				MaxValue flexString `json:"maxValue"`
+				UnitText string     `json:"unitText"`
+			} `json:"value"`
+		} `json:"baseSalary"`
+	}
+	var p *jobPostingLD
+	for _, script := range doc.Find(`script[type="application/ld+json"]`).EachIter() {
+		var ld jobPostingLD
+		if json.Unmarshal([]byte(script.Text()), &ld) == nil && ld.Type == "JobPosting" {
+			p = &ld
+			break
+		}
+	}
+	if p == nil {
+		return nil, errors.New("no JobPosting JSON-LD on page")
+	}
+	d := &JobDetailResponse{
+		ID:                     id,
+		URL:                    p.URL,
+		Title:                  p.Title,
+		Company:                p.HiringOrganization.Name,
+		CompanyURL:             p.HiringOrganization.SameAs,
+		EmploymentType:         p.EmploymentType,
+		Industry:               p.Industry,
+		OccupationalCategory:   p.OccupationalCat,
+		DatePosted:             p.DatePosted,
+		ValidThrough:           p.ValidThrough,
+		SalaryCurrency:         p.BaseSalary.Currency,
+		SalaryMin:              string(p.BaseSalary.Value.MinValue),
+		SalaryMax:              string(p.BaseSalary.Value.MaxValue),
+		SalaryUnit:             p.BaseSalary.Value.UnitText,
+		Description:            htmlToText(p.Description),
+		ExperienceRequirements: htmlToText(p.ExperienceRequired),
+		WorkHours:              htmlToText(p.WorkHours),
+		JobBenefits:            htmlToText(p.JobBenefits),
+	}
+	for _, place := range p.JobLocation {
+		d.Locations = append(d.Locations, Location{Region: place.Address.Region, Locality: place.Address.Locality})
+	}
+	return d, nil
+}
+
+// htmlToText flattens an HTML-valued JSON-LD field to plain text: block
+// elements and <br> become newlines, entities are decoded, runs of blank
+// lines collapse. Some employers' section-divider lines carry a
+// double-escaped "&amp;lt;br&amp;gt;" that survives one round of entity
+// decoding as a literal "&lt;br&gt;"; those become newlines too. A field
+// with no markup passes through unchanged.
+func htmlToText(s string) string {
+	if s == "" {
+		return ""
+	}
+	body := &html.Node{Type: html.ElementNode, Data: "body", DataAtom: atom.Body}
+	nodes, err := html.ParseFragment(strings.NewReader(s), body)
+	if err != nil {
+		return s
+	}
+	var sb strings.Builder
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if n.Type == html.TextNode {
+			sb.WriteString(n.Data)
+			return
+		}
+		isBlock := n.Type == html.ElementNode &&
+			(n.Data == "h1" || n.Data == "h2" || n.Data == "h3" || n.Data == "h4" || n.Data == "h5" || n.Data == "p")
+		if n.Type == html.ElementNode && (isBlock || n.Data == "li" || n.Data == "br") {
+			sb.WriteByte('\n')
+			if n.Data == "br" {
+				return
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+		if isBlock {
+			sb.WriteByte('\n')
+		}
+	}
+	for _, n := range nodes {
+		walk(n)
+	}
+	text := strings.ReplaceAll(sb.String(), "&lt;br&gt;", "\n")
+	return strings.TrimSpace(blankLinePattern.ReplaceAllString(text, "\n\n"))
 }

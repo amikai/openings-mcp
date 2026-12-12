@@ -1,4 +1,102 @@
+// Package job104 provides a client for 104 Job Bank search and posting details.
 package job104
+
+import (
+	"cmp"
+	"embed"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+
+	"github.com/amikai/openings-mcp/internal/provider/httpx"
+	"github.com/amikai/openings-mcp/internal/provider/mockhttp"
+)
+
+// MockErrorKeyword and MockNotFoundJobCode trigger upstream-error responses
+// from the mock server so tests can exercise the non-200 paths: searching
+// for MockErrorKeyword returns a 500 and requesting MockNotFoundJobCode's
+// detail returns a 404, both with a JSON ErrorResponse body like the real
+// API.
+const (
+	MockErrorKeyword    = "mock-500"
+	MockNotFoundJobCode = "mock-404"
+)
+
+// MockCompanyKeyword triggers the real API's company-keyword mode: searching
+// for it WITHOUT excludeCompanyKeyword=true returns the pagination-less
+// `{"data":[],"metadata":{"companyKeyword":true}}` shape 104 sends when it
+// recognizes the keyword as a company name; with the parameter it returns the
+// normal search fixture, as the real API does.
+const MockCompanyKeyword = "聯發科"
+
+// issue_94_rsp.json is the real response captured by testdata/issue_94_req.hurl —
+// 104's company-keyword mode (https://github.com/amikai/openings-mcp/issues/94).
+//
+//go:embed testdata/*.json
+var mockFS embed.FS
+
+func fixture(name string) []byte {
+	b, _ := mockFS.ReadFile("testdata/" + name)
+	return b
+}
+
+// BrowserTransport adds the headers 104's edge (Cloudflare) requires to see
+// on every request, or it returns an HTML challenge page instead of JSON.
+// Wrap it around an *http.Client and pass that to NewClient via WithClient.
+type BrowserTransport struct {
+	Base http.RoundTripper
+}
+
+func (t BrowserTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	req = req.Clone(req.Context())
+	req.Header.Set("User-Agent", httpx.BrowserUA)
+	req.Header.Set("Accept", "application/json, text/plain, */*")
+	req.Header.Set("Accept-Language", "zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7")
+	// A same-origin Referer is required — Cloudflare 403s otherwise; a
+	// generic one (not the exact source page) is accepted for every path.
+	req.Header.Set("Referer", "https://www.104.com.tw/")
+	return cmp.Or(t.Base, http.DefaultTransport).RoundTrip(req)
+}
+
+// JobCodeFromURL extracts the job code from a 104 job posting URL's trailing
+// path segment (e.g. https://www.104.com.tw/job/8zsac -> 8zsac). The search
+// response's jobNo, by contrast, is 104's internal listing id and 404s if
+// passed to [Client.GetJobDetail].
+func JobCodeFromURL(raw string) string {
+	path := raw
+	if u, err := url.Parse(raw); err == nil {
+		path = u.Path
+	}
+	parts := strings.Split(strings.TrimRight(path, "/"), "/")
+	return parts[len(parts)-1]
+}
+
+// NewMockServer returns an httptest.Server that mimics the 104 API with
+// canned fixture responses, so tests never hit the real site. The caller
+// owns the server and must Close it.
+func NewMockServer() *httptest.Server {
+	return mockhttp.Server(map[string]http.HandlerFunc{
+		"/jobs/search/api/jobs": func(w http.ResponseWriter, r *http.Request) {
+			q := r.URL.Query()
+			switch {
+			case q.Get("keyword") == MockErrorKeyword:
+				mockhttp.WriteJSON(w, http.StatusInternalServerError, []byte(`{"message":"internal error"}`))
+			case q.Get("keyword") == MockCompanyKeyword && q.Get("excludeCompanyKeyword") != "true":
+				mockhttp.WriteJSON(w, http.StatusOK, fixture("issue_94_rsp.json"))
+			default:
+				mockhttp.WriteJSON(w, http.StatusOK, fixture("jobs_rsp.json"))
+			}
+		},
+		"/job/ajax/content/": func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/"+MockNotFoundJobCode) {
+				mockhttp.WriteJSON(w, http.StatusNotFound, []byte(`{"message":"job not found"}`))
+				return
+			}
+			mockhttp.WriteJSON(w, http.StatusOK, fixture("job_detail_rsp.json"))
+		},
+	})
+}
 
 // AreaIDs maps an area label to its 104 area code. Codes are opaque and not
 // sequential/guessable from the value (confirmed live — one wrong guess

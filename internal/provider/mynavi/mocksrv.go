@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+
+	"github.com/amikai/openings-mcp/internal/provider/mockhttp"
 )
 
 //go:embed testdata/jobs_rsp.html
@@ -26,25 +28,20 @@ const MockNotFoundJobID = "999999-1-1-1"
 // page; any other /list/ URL serves the 50-card Python search. The caller
 // owns the server and must Close it.
 func NewMockServer() *httptest.Server {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/list/", func(w http.ResponseWriter, r *http.Request) {
-		if strings.Contains(r.URL.Path, "kwzzzqqqxyzabc") {
-			serveMockHTML(w, mockJobsEmptyRsp)
-			return
-		}
-		serveMockHTML(w, mockJobsRsp)
+	return mockhttp.Server(map[string]http.HandlerFunc{
+		"/list/": func(w http.ResponseWriter, r *http.Request) {
+			if strings.Contains(r.URL.Path, "kwzzzqqqxyzabc") {
+				mockhttp.WriteHTML(w, http.StatusOK, mockJobsEmptyRsp)
+				return
+			}
+			mockhttp.WriteHTML(w, http.StatusOK, mockJobsRsp)
+		},
+		"/": func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/jobinfo-") && !strings.Contains(r.URL.Path, MockNotFoundJobID) {
+				mockhttp.WriteHTML(w, http.StatusOK, mockJobDetailRsp)
+				return
+			}
+			http.NotFound(w, r)
+		},
 	})
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/jobinfo-") && !strings.Contains(r.URL.Path, MockNotFoundJobID) {
-			serveMockHTML(w, mockJobDetailRsp)
-			return
-		}
-		http.NotFound(w, r)
-	})
-	return httptest.NewServer(mux)
-}
-
-func serveMockHTML(w http.ResponseWriter, data []byte) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Write(data)
 }
