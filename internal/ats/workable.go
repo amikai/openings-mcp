@@ -12,13 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jaytaylor/html2text"
-	"golang.org/x/sync/errgroup"
-
 	"github.com/amikai/openings-mcp/internal/provider/workable"
 )
-
-var _ Adapter = (*WorkableAdapter)(nil)
 
 // workableCareersURLRE matches Workable-hosted careers URLs and captures the
 // account subdomain (first path segment).
@@ -27,9 +22,7 @@ var _ Adapter = (*WorkableAdapter)(nil)
 //   - apply.workable.com/blueground
 //   - apply.workable.com/blueground/j/B02DA69C8F
 //   - apply.workable.com/some-unknown-co/
-var workableCareersURLRE = regexp.MustCompile(
-	`(?i)^apply\.workable\.com/(?P<slug>[^/]+)`,
-)
+var workableCareersURLRE = regexp.MustCompile(`(?i)^apply\.workable\.com/(?P<slug>[^/]+)`)
 
 const (
 	// workableUpstreamPageSize is the API's fixed page size; there is no
@@ -52,6 +45,7 @@ const (
 // residual filtering fans out to the detail endpoint to keep body-only
 // keyword matches.
 type WorkableAdapter struct {
+	metaAdapter
 	client *workable.Client
 }
 
@@ -60,47 +54,23 @@ func NewWorkableAdapter(baseURL string, hc *http.Client) (*WorkableAdapter, erro
 	if err != nil {
 		return nil, err
 	}
-	return &WorkableAdapter{client: c}, nil
-}
-
-func (a *WorkableAdapter) Name() string { return "workable" }
-
-func (a *WorkableAdapter) Roster() []CompanyInfo {
-	infos := make([]CompanyInfo, 0, len(workable.Companies))
-	for _, c := range workable.Companies {
-		infos = append(infos, CompanyInfo{Slug: strings.ToLower(c.Account), Name: c.Name})
-	}
-	return infos
-}
-
-// ParseCareersURL recognizes apply.workable.com careers URLs; the first path
-// segment is the account subdomain, which alone addresses a company, so
-// non-roster companies need no special slug form. "api" is the API prefix on
-// the same host, not an account.
-func (a *WorkableAdapter) ParseCareersURL(u *url.URL) (string, bool) {
-	slug, ok := matchCareersSlug(workableCareersURLRE, u)
-	if !ok || strings.EqualFold(slug, "api") {
-		return "", false
-	}
-	return strings.ToLower(slug), true
-}
-
-// CareersURL renders the roster company's public careers page.
-func (a *WorkableAdapter) CareersURL(slug string) (string, bool) {
-	c, ok := workable.CompaniesByAccount[strings.ToLower(slug)]
-	if !ok {
-		return "", false
-	}
-	return c.CareersURL(), true
-}
-
-// resolveWorkableCompany maps a slug to the roster display name. Non-roster
-// slugs from ParseCareersURL pass through as both.
-func resolveWorkableCompany(slug string) (account, name string) {
-	if c, ok := workable.CompaniesByAccount[slug]; ok {
-		return c.Account, c.Name
-	}
-	return slug, slug
+	return &WorkableAdapter{
+		metaAdapter: newRosterMeta("workable", workable.Companies, workable.CompaniesByAccount,
+			func(c workable.RosterCompany) string { return strings.ToLower(c.Account) },
+			func(c workable.RosterCompany) string { return c.Name },
+			workable.RosterCompany.CareersURL, true,
+			func(u *url.URL) (string, bool) {
+				// Recognizes apply.workable.com careers URLs; the first path
+				// segment is the account subdomain, which alone addresses a company, so
+				// non-roster companies need no special slug form. "api" is the API prefix on
+				// the same host, not an account.
+				if slug, ok := matchCareersSlug(workableCareersURLRE, u); ok && !strings.EqualFold(slug, "api") {
+					return strings.ToLower(slug), true
+				}
+				return "", false
+			}),
+		client: c,
+	}, nil
 }
 
 func (a *WorkableAdapter) Search(ctx context.Context, slug string, p SearchParams) (*SearchResult, error) {
@@ -120,91 +90,85 @@ func (a *WorkableAdapter) Search(ctx context.Context, slug string, p SearchParam
 			return nil, err
 		}
 		if location != "" {
-			locs := matchWorkableFacetLocations(facets.Locations, location)
-			if len(locs) == 0 {
+			req.Location = matchWorkableFacetLocations(facets.Locations, location)
+			if len(req.Location) == 0 {
 				// The facets list every location with published jobs, so no
 				// match means no jobs there — same empty page a structured
 				// filter would produce.
 				return &SearchResult{Page: clampPage(p.Page)}, nil
 			}
-			req.Location = locs
 		}
 	}
-	if query == "" {
-		return a.searchWorkablePage(ctx, slug, p.Page, req)
-	}
-	return a.searchWorkableCandidates(ctx, slug, query, p.Page, req)
-}
-
-// searchWorkablePage is the cheap path when no local text matching is needed:
-// the upstream total and pagination remain exact. Pagination is cursor-only,
-// so reaching unified page N walks the cursor from the start; the walk stops
-// early when the board runs out of pages.
-func (a *WorkableAdapter) searchWorkablePage(
-	ctx context.Context,
-	slug string,
-	requestedPage int,
-	req workable.SearchRequest,
-) (*SearchResult, error) {
-	const perUnified = pageSize / workableUpstreamPageSize
-	page := clampPage(requestedPage)
-	if page-1 > math.MaxInt/perUnified {
-		return nil, fmt.Errorf("workable: page %d is too large; retry with a smaller page", page)
-	}
-	skip := (page - 1) * perUnified
-
-	var jobs []JobSummary
-	total := 0
-	for i := range skip + perUnified {
-		rsp, err := a.searchJobs(ctx, slug, req)
+	// Performs one search request, mapping the text/plain 404 an unknown
+	// account produces to a teaching error.
+	searchJobs := func(r workable.SearchRequest) (*workable.SearchResponse, error) {
+		res, err := a.client.SearchJobs(ctx, &r, workable.SearchJobsParams{Account: slug})
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("workable: search %q: %w", slug, err)
 		}
-		total = rsp.Total
-		if i >= skip {
-			for _, j := range rsp.Results {
-				jobs = append(jobs, workableSummary(slug, j))
-			}
+		if rsp, ok := res.(*workable.SearchResponse); ok {
+			return rsp, nil
 		}
-		token, ok := rsp.NextPage.Get()
-		if !ok {
-			break
-		}
-		req.Token = workable.NewOptString(token)
+		return nil, fmt.Errorf("workable: company %q not found (no such account on apply.workable.com)", slug)
 	}
-	return &SearchResult{
-		Jobs:       jobs,
-		TotalCount: total,
-		Page:       page,
-		TotalPages: totalPages(total),
-	}, nil
-}
-
-// searchWorkableCandidates sends query upstream only to select a bounded
-// candidate set (a superset of the AND matches, since every AND match also
-// OR-matches), collects every cursor page, enriches each candidate's
-// description from detail (Workable's full-text index covers bodies, but
-// list rows do not), and applies the unified Query semantics locally with
-// searchDump. Structured filters and locations stay on the request, so the
-// candidate set is already narrowed server-side.
-func (a *WorkableAdapter) searchWorkableCandidates(
-	ctx context.Context,
-	slug, query string,
-	page int,
-	req workable.SearchRequest,
-) (*SearchResult, error) {
+	// Cheap path when no local text matching is needed: the upstream total and
+	// pagination remain exact. Pagination is cursor-only, so reaching unified
+	// page N walks the cursor from the start; the walk stops early when the board
+	// runs out of pages.
+	if query == "" {
+		const perUnified = pageSize / workableUpstreamPageSize
+		page := clampPage(p.Page)
+		if page-1 > math.MaxInt/perUnified {
+			return nil, fmt.Errorf("workable: page %d is too large; retry with a smaller page", page)
+		}
+		skip := (page - 1) * perUnified
+		total := 0
+		var jobs []JobSummary
+		for i := range skip + perUnified {
+			rsp, err := searchJobs(req)
+			if err != nil {
+				return nil, err
+			}
+			total = rsp.Total
+			if i >= skip {
+				for _, j := range rsp.Results {
+					jobs = append(jobs, workableSummary(slug, j))
+				}
+			}
+			token, ok := rsp.NextPage.Get()
+			if !ok {
+				break
+			}
+			req.Token = workable.NewOptString(token)
+		}
+		return &SearchResult{
+			Jobs:       jobs,
+			TotalCount: total,
+			Page:       page,
+			TotalPages: totalPages(total),
+		}, nil
+	}
+	// Send query upstream only to select a bounded candidate set (a superset of
+	// the AND matches, since every AND match also OR-matches), collect every
+	// cursor page, enrich each candidate's description from detail (Workable's
+	// full-text index covers bodies, but list rows do not), and apply the unified
+	// Query semantics locally with searchDump. Structured filters and locations
+	// stay on the request, so the candidate set is already narrowed server-side.
 	req.Query = workable.NewOptString(query)
 	var items []workable.JobSummary
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("workable: collect candidates for %q: %w", slug, err)
 		}
-		rsp, err := a.searchJobs(ctx, slug, req)
+		rsp, err := searchJobs(req)
 		if err != nil {
 			return nil, err
 		}
 		if rsp.Total > maxWorkableCandidates {
-			return nil, fmt.Errorf("workable: search is too broad (%d candidates); add a more specific query, location, or filter", rsp.Total)
+			return nil, fmt.Errorf(
+				"workable: search is too broad (%d candidates); add a more specific query, location, or filter",
+				rsp.Total,
+			)
 		}
 		items = append(items, rsp.Results...)
 		token, ok := rsp.NextPage.Get()
@@ -215,66 +179,41 @@ func (a *WorkableAdapter) searchWorkableCandidates(
 		}
 		req.Token = workable.NewOptString(token)
 	}
-	jobs := make([]dumpJob, 0, len(items))
-	for _, j := range items {
-		jobs = append(jobs, workableDumpJob(slug, j))
-	}
+	jobs := mapSlice(items, func(j workable.JobSummary) dumpJob {
+		summary := workableSummary(slug, j)
+		published, _ := time.Parse(time.RFC3339, j.Published.Value)
+		return dumpJob{
+			summary:   summary,
+			sortKey:   published,
+			orgUnit:   strings.Join(j.Department, " "),
+			locations: summary.Location,
+			isRemote:  j.Remote.Or(false) || j.Workplace.Value == workable.JobSummaryWorkplaceRemote,
+		}
+	})
 	// List rows omit JD text. Without detail enrichment, residual AND
 	// filtering would drop body-only upstream hits (e.g. query=engineer
 	// matching a Maintenance Technician whose body mentions "engineering").
-	if err := a.enrichDescriptions(ctx, slug, jobs); err != nil {
+	err := enrichDumpDescriptions(ctx, jobs, workableDetailConcurrency, func(gCtx context.Context, id string) (string, error) {
+		res, err := a.client.GetJob(gCtx, workable.GetJobParams{Account: slug, Shortcode: id})
+		if err != nil {
+			return "", fmt.Errorf("workable: fetch job %q for %q: %w", id, slug, err)
+		}
+		switch d := res.(type) {
+		case *workable.JobDetail:
+			return workableDescription(d), nil
+		// Removed between search and detail; leave description empty.
+		case *workable.NotFound:
+			return "", nil
+		default:
+			return "", fmt.Errorf("workable: unexpected detail response type %T for job %q", res, id)
+		}
+	})
+	if err != nil {
 		return nil, err
 	}
 	// Location went upstream as structured filters (or remote), so only
 	// Query runs locally.
-	return searchDump(jobs, SearchParams{Query: query, Page: page})
-}
-
-// enrichDescriptions fills dumpJob.description from the detail endpoint so
-// searchDump's tier-3 query matching can see posting bodies. Jobs that 404
-// between search and detail are left blank rather than failing the whole
-// search (boards can race with removals).
-func (a *WorkableAdapter) enrichDescriptions(ctx context.Context, slug string, jobs []dumpJob) error {
-	if len(jobs) == 0 {
-		return nil
-	}
-	g, gCtx := errgroup.WithContext(ctx)
-	g.SetLimit(workableDetailConcurrency)
-	for i := range jobs {
-		i := i
-		g.Go(func() error {
-			id := jobs[i].summary.JobID
-			res, err := a.client.GetJob(gCtx, workable.GetJobParams{Account: slug, Shortcode: id})
-			if err != nil {
-				return fmt.Errorf("workable: fetch job %q for %q: %w", id, slug, err)
-			}
-			switch d := res.(type) {
-			case *workable.JobDetail:
-				jobs[i].description = workableDescription(d)
-				return nil
-			case *workable.NotFound:
-				// Removed between search and detail; leave description empty.
-				return nil
-			default:
-				return fmt.Errorf("workable: unexpected detail response type %T for job %q", res, id)
-			}
-		})
-	}
-	return g.Wait()
-}
-
-// searchJobs performs one search request, mapping the text/plain 404 an
-// unknown account produces to a teaching error.
-func (a *WorkableAdapter) searchJobs(ctx context.Context, slug string, req workable.SearchRequest) (*workable.SearchResponse, error) {
-	res, err := a.client.SearchJobs(ctx, &req, workable.SearchJobsParams{Account: slug})
-	if err != nil {
-		return nil, fmt.Errorf("workable: search %q: %w", slug, err)
-	}
-	rsp, ok := res.(*workable.SearchResponse)
-	if !ok {
-		return nil, fmt.Errorf("workable: company %q not found (no such account on apply.workable.com)", slug)
-	}
-	return rsp, nil
+	return searchDump(jobs, SearchParams{Query: query, Page: p.Page})
 }
 
 func (a *WorkableAdapter) facets(ctx context.Context, slug string) (*workable.FiltersResponse, error) {
@@ -282,11 +221,10 @@ func (a *WorkableAdapter) facets(ctx context.Context, slug string) (*workable.Fi
 	if err != nil {
 		return nil, fmt.Errorf("workable: list facets for %q: %w", slug, err)
 	}
-	facets, ok := res.(*workable.FiltersResponse)
-	if !ok {
-		return nil, fmt.Errorf("workable: company %q not found (no such account on apply.workable.com)", slug)
+	if facets, ok := res.(*workable.FiltersResponse); ok {
+		return facets, nil
 	}
-	return facets, nil
+	return nil, fmt.Errorf("workable: company %q not found (no such account on apply.workable.com)", slug)
 }
 
 // applyWorkableFilters maps unified filters onto the search body, failing
@@ -296,67 +234,48 @@ func applyWorkableFilters(facets *workable.FiltersResponse, filters FilterSet, r
 	for key, values := range filters {
 		switch key {
 		case "department":
-			ids, err := resolveWorkableDepartments(facets.Departments, values)
+			seen := make(map[int]bool)
+			for _, v := range values {
+				i := slices.IndexFunc(facets.Departments, func(d workable.FacetDepartment) bool {
+					return strings.EqualFold(strings.TrimSpace(v), d.Name)
+				})
+				if i < 0 {
+					names := mapSlice(facets.Departments, func(d workable.FacetDepartment) string { return d.Name })
+					slices.Sort(names)
+					return errFilterValueNotFound("department", v, names)
+				}
+				// The facet's filter set covers the department and its descendants;
+				// the bare id alone misses jobs filed under child departments.
+				resolved := facets.Departments[i].Filter
+				if len(resolved) == 0 {
+					resolved = []int{facets.Departments[i].ID}
+				}
+				for _, id := range resolved {
+					if !seen[id] {
+						seen[id] = true
+						req.Department = append(req.Department, id)
+					}
+				}
+			}
+		case "workplace":
+			vals, err := resolveEnumFilter(key, values, facets.Workplaces)
 			if err != nil {
 				return err
 			}
-			req.Department = ids
-		case "workplace":
-			for _, v := range values {
-				normalized := strings.ToLower(strings.TrimSpace(v))
-				if !slices.Contains(facets.Workplaces, normalized) {
-					return fmt.Errorf("filter value %q not found for %q; available: %s", v, key, strings.Join(facets.Workplaces, ", "))
-				}
-				req.Workplace = append(req.Workplace, workable.SearchRequestWorkplaceItem(normalized))
-			}
+			req.Workplace = mapSlice(vals, func(s string) workable.SearchRequestWorkplaceItem {
+				return workable.SearchRequestWorkplaceItem(s)
+			})
 		case "worktype":
-			for _, v := range values {
-				normalized := strings.ToLower(strings.TrimSpace(v))
-				if !slices.Contains(facets.Worktypes, normalized) {
-					return fmt.Errorf("filter value %q not found for %q; available: %s", v, key, strings.Join(facets.Worktypes, ", "))
-				}
-				req.Worktype = append(req.Worktype, normalized)
+			vals, err := resolveEnumFilter(key, values, facets.Worktypes)
+			if err != nil {
+				return err
 			}
+			req.Worktype = vals
 		default:
 			return errUnknownFilterKey(key, map[string]bool{"department": true, "workplace": true, "worktype": true})
 		}
 	}
 	return nil
-}
-
-// resolveWorkableDepartments maps department display names to the facet's
-// filter id set (the department plus its descendants), matching names
-// case-insensitively.
-func resolveWorkableDepartments(departments []workable.FacetDepartment, values []string) ([]int, error) {
-	var ids []int
-	seen := make(map[int]bool)
-	for _, v := range values {
-		i := slices.IndexFunc(departments, func(d workable.FacetDepartment) bool {
-			return strings.EqualFold(strings.TrimSpace(v), d.Name)
-		})
-		if i < 0 {
-			names := make([]string, len(departments))
-			for j, d := range departments {
-				names[j] = d.Name
-			}
-			slices.Sort(names)
-			return nil, fmt.Errorf("filter value %q not found for %q; available: %s", v, "department", strings.Join(names, ", "))
-		}
-		// The facet's filter set covers the department and its descendants;
-		// the bare id alone misses jobs filed under child departments.
-		resolved := departments[i].Filter
-		if len(resolved) == 0 {
-			resolved = []int{departments[i].ID}
-		}
-		for _, id := range resolved {
-			if seen[id] {
-				continue
-			}
-			seen[id] = true
-			ids = append(ids, id)
-		}
-	}
-	return ids, nil
 }
 
 // matchWorkableFacetLocations selects every facet location entry matching
@@ -365,31 +284,35 @@ func resolveWorkableDepartments(departments []workable.FacetDepartment, values [
 // filters (multiple entries OR together).
 func matchWorkableFacetLocations(entries []workable.FacetLocation, location string) []workable.LocationFilter {
 	words := strings.Fields(strings.ToLower(strings.ReplaceAll(location, ",", " ")))
+	// Facet fields are OptNilString (API may send null); the search body
+	// uses OptString, so only forward present non-null values.
+	optStr := func(v workable.OptNilString) workable.OptString {
+		if s, ok := v.Get(); ok {
+			return workable.NewOptString(s)
+		}
+		return workable.OptString{}
+	}
 	var out []workable.LocationFilter
 	for _, e := range entries {
 		blob := strings.ToLower(strings.Join([]string{
-			e.Display.Or(""), e.Country.Or(""), e.CountryCode.Or(""), e.Region.Or(""), e.City.Or(""),
+			e.Display.Or(""),
+			e.Country.Or(""),
+			e.CountryCode.Or(""),
+			e.Region.Or(""),
+			e.City.Or(""),
 		}, " "))
 		if !containsAllWords(blob, words) {
 			continue
 		}
-		// Facet fields are OptNilString (API may send null); the search body
-		// uses OptString, so only forward present non-null values.
-		lf := workable.LocationFilter{}
-		if v, ok := e.Country.Get(); ok {
-			lf.Country = workable.NewOptString(v)
+		lf := workable.LocationFilter{
+			Country: optStr(e.Country),
+			Region:  optStr(e.Region),
+			City:    optStr(e.City),
 		}
-		if v, ok := e.Region.Get(); ok {
-			lf.Region = workable.NewOptString(v)
+		// A display-only entry has nothing the search body can match on.
+		if lf.Country.Set || lf.Region.Set || lf.City.Set {
+			out = append(out, lf)
 		}
-		if v, ok := e.City.Get(); ok {
-			lf.City = workable.NewOptString(v)
-		}
-		if !lf.Country.Set && !lf.Region.Set && !lf.City.Set {
-			// A display-only entry has nothing the search body can match on.
-			continue
-		}
-		out = append(out, lf)
 	}
 	return out
 }
@@ -399,22 +322,8 @@ func workableSummary(account string, j workable.JobSummary) JobSummary {
 		JobID:    j.Shortcode,
 		Title:    j.Title,
 		Location: workableJobLocation(j.Location, j.Locations),
-		PostedAt: workablePostedAt(j.Published),
+		PostedAt: parseDateLayouts(j.Published.Or(""), j.Published.Value, time.RFC3339),
 		URL:      workableJobURL(account, j.Shortcode),
-	}
-}
-
-func workableDumpJob(account string, j workable.JobSummary) dumpJob {
-	summary := workableSummary(account, j)
-	published, _ := time.Parse(time.RFC3339, j.Published.Value)
-	return dumpJob{
-		summary: summary,
-		sortKey: published,
-		orgUnit: strings.Join(j.Department, " "),
-		// Summary already joins primary + secondary; reuse it for fuzzy
-		// location matching so search and display agree.
-		locations: summary.Location,
-		isRemote:  j.Remote.Or(false) || j.Workplace.Value == workable.JobSummaryWorkplaceRemote,
 	}
 }
 
@@ -426,73 +335,31 @@ func workableJobLocation(primary workable.OptLocation, secondaries []workable.Lo
 	var parts []string
 	seenKeys := make(map[string]bool)
 	seenText := make(map[string]bool)
-	add := func(text, key string) {
-		text = strings.TrimSpace(text)
-		if text == "" {
+	add := func(l workable.Location) {
+		text := strings.TrimSpace(cmp.Or(
+			l.Display.Or(""),
+			joinNonEmpty(", ", l.City.Or(""), l.Region.Or(""), l.Country.Or("")),
+		))
+		key := strings.ToLower(strings.Join([]string{l.Country.Or(""), l.Region.Or(""), l.City.Or("")}, "\x00"))
+		if text == "" || seenText[strings.ToLower(text)] ||
+			(key != "\x00\x00" && seenKeys[key]) {
 			return
 		}
-		textKey := strings.ToLower(text)
-		if seenText[textKey] {
-			return
-		}
-		if key != "" && seenKeys[key] {
-			return
-		}
-		if key != "" {
+		if key != "\x00\x00" {
 			seenKeys[key] = true
 		}
-		seenText[textKey] = true
+		seenText[strings.ToLower(text)] = true
 		parts = append(parts, text)
 	}
-
 	if v, ok := primary.Get(); ok {
-		add(formatWorkableLocation(v), workableLocationKey(v))
+		add(v)
 	}
 	for _, l := range secondaries {
-		if l.Hidden.Or(false) {
-			continue
+		if !l.Hidden.Or(false) {
+			add(l)
 		}
-		add(formatWorkableLocation(l), workableLocationKey(l))
 	}
 	return strings.Join(parts, "; ")
-}
-
-// formatWorkableLocation renders one location object, preferring the API's
-// own display string; facet-less accounts (and locations[] entries) still
-// carry the structured fields.
-func formatWorkableLocation(v workable.Location) string {
-	if d, ok := v.Display.Get(); ok && d != "" {
-		return d
-	}
-	parts := []string{}
-	for _, p := range []string{v.City.Or(""), v.Region.Or(""), v.Country.Or("")} {
-		if p != "" {
-			parts = append(parts, p)
-		}
-	}
-	return strings.Join(parts, ", ")
-}
-
-// workableLocationKey identifies a place for dedupe across primary display
-// text and structured secondary entries that describe the same city.
-func workableLocationKey(v workable.Location) string {
-	return strings.ToLower(strings.Join([]string{
-		v.Country.Or(""), v.Region.Or(""), v.City.Or(""),
-	}, "\x00"))
-}
-
-// workablePostedAt guards a present-but-missing published timestamp, and
-// falls back to the raw text if the timestamp shape ever drifts.
-func workablePostedAt(published workable.OptString) string {
-	v, ok := published.Get()
-	if !ok {
-		return ""
-	}
-	t, err := time.Parse(time.RFC3339, v)
-	if err != nil {
-		return v
-	}
-	return isoDate(t)
 }
 
 // workableJobURL derives the public posting page; no API response field
@@ -506,12 +373,9 @@ func (a *WorkableAdapter) Filters(ctx context.Context, slug string) (FilterSet, 
 	if err != nil {
 		return nil, err
 	}
-	fs := make(FilterSet)
+	fs := FilterSet{}
 	if len(facets.Departments) > 0 {
-		names := make([]string, len(facets.Departments))
-		for i, d := range facets.Departments {
-			names[i] = d.Name
-		}
+		names := mapSlice(facets.Departments, func(d workable.FacetDepartment) string { return d.Name })
 		slices.Sort(names)
 		fs["department"] = names
 	}
@@ -529,19 +393,24 @@ func (a *WorkableAdapter) Detail(ctx context.Context, slug, jobID string) (*JobD
 	if err != nil {
 		return nil, fmt.Errorf("workable: fetch job %q for %q: %w", jobID, slug, err)
 	}
+	// The only other GetJobRes variant is the text/plain 404, for an
+	// unknown account or shortcode.
 	d, ok := res.(*workable.JobDetail)
 	if !ok {
-		// The only other GetJobRes variant is the text/plain 404, for an
-		// unknown account or shortcode.
-		return nil, fmt.Errorf("workable: job %q not found for company %q; pass a job_id exactly as returned by the job search", jobID, slug)
+		return nil, errJobNotFound("workable", slug, jobID)
 	}
-	account, name := resolveWorkableCompany(slug)
+	account := slug
+	name := slug
+	if c, ok := workable.CompaniesByAccount[slug]; ok {
+		account = c.Account
+		name = c.Name
+	}
 	return &JobDetail{
 		JobID:       cmp.Or(d.Shortcode, jobID),
 		Title:       d.Title,
 		Company:     name,
 		Location:    workableJobLocation(d.Location, d.Locations),
-		PostedAt:    workablePostedAt(d.Published),
+		PostedAt:    parseDateLayouts(d.Published.Or(""), d.Published.Value, time.RFC3339),
 		URL:         workableJobURL(account, cmp.Or(d.Shortcode, jobID)),
 		Description: workableDescription(d),
 	}, nil
@@ -551,25 +420,15 @@ func (a *WorkableAdapter) Detail(ctx context.Context, slug, jobID string) (*JobD
 // titled plain-text blocks. Workable splits the body across three fields;
 // many postings keep everything in description and leave the rest empty.
 func workableDescription(d *workable.JobDetail) string {
-	sections := []struct {
-		title string
-		html  string
-	}{
+	var parts []string
+	for _, s := range [][2]string{
 		{"Description", d.Description.Value},
 		{"Requirements", d.Requirements.Value},
 		{"Benefits", d.Benefits.Value},
-	}
-	var parts []string
-	for _, s := range sections {
-		if s.html == "" {
-			continue
+	} {
+		if s[1] != "" {
+			parts = append(parts, s[0]+":\n"+htmlToText(s[1]))
 		}
-		text, err := html2text.FromString(s.html, html2text.Options{})
-		if err != nil {
-			// Keep the section as raw HTML rather than dropping it.
-			text = s.html
-		}
-		parts = append(parts, s.title+":\n"+text)
 	}
 	return strings.Join(parts, "\n\n")
 }

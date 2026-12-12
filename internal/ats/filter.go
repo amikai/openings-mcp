@@ -80,7 +80,12 @@ func searchDump(jobs []dumpJob, p SearchParams) (*SearchResult, error) {
 	for _, m := range matched[start:end] {
 		out = append(out, m.job.summary)
 	}
-	return &SearchResult{Jobs: out, TotalCount: total, Page: page, TotalPages: totalPages(total)}, nil
+	return &SearchResult{
+		Jobs:       out,
+		TotalCount: total,
+		Page:       page,
+		TotalPages: totalPages(total),
+	}, nil
 }
 
 // matchQuery requires every query word somewhere in the job's text.
@@ -165,8 +170,59 @@ func validateFilterKeys(jobs []dumpJob, filters map[string][]string) error {
 // return for an unknown filter dimension — part of keeping the families
 // indistinguishable to the LLM.
 func errUnknownFilterKey(key string, valid map[string]bool) error {
-	keys := slices.Sorted(maps.Keys(valid))
-	return fmt.Errorf("unknown filter key %q; valid keys: %s", key, strings.Join(keys, ", "))
+	return fmt.Errorf("unknown filter key %q; valid keys: %s", key, strings.Join(slices.Sorted(maps.Keys(valid)), ", "))
+}
+
+func errFilterValueNotFound(key, value string, available []string) error {
+	return fmt.Errorf("filter value %q not found for %q; available: %s", value, key, strings.Join(available, ", "))
+}
+
+func errFilterValueNotFoundTruncated(key, value string, available []string) error {
+	return fmt.Errorf("filter value %q not found for %q; available: %s", value, key, joinTruncated(available))
+}
+
+func joinTruncated(values []string) string {
+	if len(values) > 20 {
+		return strings.Join(values[:20], ", ") + ", …"
+	}
+	return strings.Join(values, ", ")
+}
+
+func resolveFilterItems[T, V any](
+	key string,
+	inputs []string,
+	items []T,
+	label func(T) string,
+	matchID func(T, string) bool,
+	val func(T) V,
+	truncate bool,
+) ([]V, error) {
+	out := make([]V, 0, len(inputs))
+	for _, in := range inputs {
+		idx := -1
+		if matchID != nil {
+			idx = slices.IndexFunc(items, func(it T) bool { return matchID(it, in) })
+		}
+		if idx < 0 {
+			idx = slices.IndexFunc(items, func(it T) bool { return strings.EqualFold(label(it), in) })
+		}
+		if idx < 0 {
+			avail := mapSlice(items, label)
+			if truncate {
+				return nil, errFilterValueNotFoundTruncated(key, in, avail)
+			}
+			return nil, errFilterValueNotFound(key, in, avail)
+		}
+		out = append(out, val(items[idx]))
+	}
+	return out, nil
+}
+
+func resolveEnumFilter(key string, inputs, allowed []string) ([]string, error) {
+	return resolveFilterItems(key, inputs, allowed,
+		func(s string) string { return s },
+		func(s, in string) bool { return strings.EqualFold(s, strings.TrimSpace(in)) },
+		strings.ToLower, false)
 }
 
 // distinctFilters enumerates a dump's structured dimensions — the
@@ -176,17 +232,31 @@ func distinctFilters(jobs []dumpJob) FilterSet {
 	for i := range jobs {
 		for k, vs := range jobs[i].fields {
 			for _, v := range vs {
-				if v == "" {
-					continue
-				}
-				if seen[k] == nil {
-					seen[k] = make(map[string]struct{})
-				}
-				seen[k][v] = struct{}{}
+				addFilterOption(seen, k, v)
 			}
 		}
 	}
 	return toFilterSet(seen)
+}
+
+func mapToFilterSet[M ~map[K][]O, K comparable, O any](m M, key func(K) string, label func(O) string) FilterSet {
+	seen := make(map[string]map[string]struct{}, len(m))
+	for k, opts := range m {
+		for _, o := range opts {
+			addFilterOption(seen, key(k), label(o))
+		}
+	}
+	return toFilterSet(seen)
+}
+
+func addFilterOption(seen map[string]map[string]struct{}, key, val string) {
+	if val == "" {
+		return
+	}
+	if seen[key] == nil {
+		seen[key] = make(map[string]struct{})
+	}
+	seen[key][val] = struct{}{}
 }
 
 // toFilterSet flattens dimension→value sets into the sorted FilterSet both
