@@ -1,6 +1,79 @@
+// Package weworkremotely reads public job listings from We Work Remotely's
+// RSS feeds at https://weworkremotely.com. WWR does publish a JSON API
+// (weworkremotely.com/api), but it is write-only for employers — Create/
+// Update/Show a job you posted, gated behind a partner token issued by WWR
+// staff on request — with no listing or search route at all, so it cannot
+// serve this package's read use case. The RSS feeds are the public,
+// unauthenticated read surface; this package's contract was
+// reverse-engineered from them directly (2026-07-19).
+//
+// # Feeds: one per category, no query-string search
+//
+// There is no single "all jobs" or "search" endpoint with real filtering.
+// Instead each of the 10 fixed categories in [Categories] has its own feed
+// at /categories/<slug>.rss, and that feed is a full, unfiltered dump of
+// every live posting in that category — same shape as Remotive's single
+// dump, just partitioned by category instead of merged into one endpoint.
+// [Client.AllJobs] fetches and merges all 10; [Client.Search] fetches only
+// the matching feed when a recognized category is given, which is a real
+// request-count saving unlike a no-op query param.
+//
+// A combined https://weworkremotely.com/remote-jobs.rss exists but is
+// NOT used: it caps at ~10 items per category (confirmed by counting
+// items against the per-category feeds), so it is a "recently posted"
+// digest, not a superset. Query parameters on any feed URL, including
+// ?page=N, are ignored — confirmed by diffing two fetches that differed
+// only in the ?page value; the response body was byte-identical.
+//
+// # Job identity and detail
+//
+// Each item's <link>/<guid> is the canonical posting URL,
+// e.g. https://weworkremotely.com/remote-jobs/<slug>; [Job.ID] is that
+// trailing slug. The individual posting page itself exists and embeds a
+// schema.org JobPosting JSON-LD block, but it is deliberately NOT fetched
+// for [Client.Detail]:
+//
+//   - It sits behind Cloudflare bot management: a bare HTTP client with a
+//     minimal User-Agent gets a 403 challenge page on some request shapes
+//     (observed on HEAD requests to feed URLs too), and reliably passing
+//     it needs a full browser-like header set that is fragile to keep
+//     working over time.
+//   - Its JobPosting JSON-LD is not valid JSON — the description field
+//     contains raw, unescaped control characters — so a standards-conforming
+//     decoder (encoding/json included) rejects it outright.
+//
+// The RSS item already carries the complete HTML job description, so
+// [Client.Detail] instead resolves the ID against a fresh [Client.AllJobs]
+// fetch, the same "no detail endpoint, resolve from the dump" shape used
+// by the Remotive provider.
+//
+// A single feed can list the same job twice under identical <link>/<guid>
+// values (observed live in the Full-Stack Programming feed); [Client.Jobs]
+// returns a feed as-is, duplicates included, but every other exported path
+// ([Client.AllJobs], [Client.Search], [Client.Detail]) deduplicates by
+// [Job.ID].
+//
+// # Fields
+//
+// <region>, <country>, and <state> are independent, mostly-empty location
+// hints (e.g. region "Anywhere in the World" with country/state blank, or
+// region "Massachusetts" with country/state blank, or country "🇺🇸 United
+// States of America" with state "Georgia") — there is no single reliable
+// location field, so [FilterOptions.Region] matches across all three.
+// <skills> is a free-text, comma-joined tag list, often empty. <type> was
+// observed as only "Full-Time" or "Contract" across a live sample, but is
+// treated as an open string, not a closed enum.
+//
+// # Verified but deliberately unsupported
+//
+//   - Keyword search via the site's own /remote-jobs/search HTML page:
+//     works interactively, but returns rendered HTML, not RSS, and would
+//     need its own scraper. [FilterOptions.Keyword] covers this client-side
+//     over the dump instead.
 package weworkremotely
 
 import (
+	"cmp"
 	"context"
 	"encoding/xml"
 	"errors"
@@ -10,6 +83,8 @@ import (
 	"path"
 	"strings"
 	"time"
+
+	"github.com/amikai/openings-mcp/internal/provider/httpx"
 )
 
 // Category pairs a category's display name (as it appears in every item's
@@ -66,17 +141,32 @@ type Client struct {
 // non-empty User-Agent (an empty one is enough to get a Cloudflare
 // challenge on some request shapes).
 func NewClient(baseURL string, httpClient *http.Client) *Client {
-	if httpClient == nil {
-		httpClient = http.DefaultClient
-	}
-	return &Client{httpClient: httpClient, baseURL: strings.TrimSuffix(baseURL, "/")}
+	return &Client{httpClient: cmp.Or(httpClient, http.DefaultClient), baseURL: strings.TrimSuffix(baseURL, "/")}
 }
 
 // Jobs fetches one category's full, unfiltered feed.
 func (c *Client) Jobs(ctx context.Context, category Category) ([]Job, error) {
-	jobs, err := c.fetch(ctx, c.baseURL+"/categories/"+category.Slug+".rss")
+	data, err := httpx.GetBytes(ctx, c.httpClient, c.baseURL+"/categories/"+category.Slug+".rss", map[string]string{
+		"User-Agent": "Mozilla/5.0",
+		"Accept":     "application/rss+xml, application/xml;q=0.9, */*;q=0.8",
+	})
 	if err != nil {
 		return nil, fmt.Errorf("fetch %s feed: %w", category.Name, err)
+	}
+	// rssFeed mirrors the subset of the RSS 2.0 + media namespace structure
+	// WWR's feeds actually populate.
+	var feed struct {
+		XMLName xml.Name `xml:"rss"`
+		Channel struct {
+			Items []rssItem `xml:"item"`
+		} `xml:"channel"`
+	}
+	if err := xml.Unmarshal(data, &feed); err != nil {
+		return nil, fmt.Errorf("fetch %s feed: parse rss: %w", category.Name, err)
+	}
+	jobs := make([]Job, len(feed.Channel.Items))
+	for i, it := range feed.Channel.Items {
+		jobs[i] = it.toJob()
 	}
 	return jobs, nil
 }
@@ -113,14 +203,15 @@ func (c *Client) AllJobs(ctx context.Context) ([]Job, error) {
 // succeeded, alongside the joined error — check len(result) to
 // distinguish a partial result from having nothing to filter.
 func (c *Client) Search(ctx context.Context, opts FilterOptions) ([]Job, error) {
-	if cat, ok := lookupCategory(opts.Category); ok {
-		jobs, err := c.Jobs(ctx, cat)
-		if err != nil {
-			return nil, err
+	for _, cat := range Categories {
+		if strings.EqualFold(cat.Name, opts.Category) {
+			jobs, err := c.Jobs(ctx, cat)
+			if err != nil {
+				return nil, err
+			}
+			opts.Category = "" // the fetch already narrowed it; avoid re-filtering
+			return FilterJobs(dedupeByID(jobs), opts), nil
 		}
-		narrowed := opts
-		narrowed.Category = "" // the fetch already narrowed it; avoid re-filtering
-		return FilterJobs(dedupeByID(jobs), narrowed), nil
 	}
 	jobs, err := c.AllJobs(ctx)
 	if len(jobs) == 0 && err != nil {
@@ -148,15 +239,6 @@ func (c *Client) Detail(ctx context.Context, id string) (*Job, error) {
 	return nil, fmt.Errorf("job %q not found in the current feeds; it may have expired or rotated out", id)
 }
 
-func lookupCategory(name string) (Category, bool) {
-	for _, c := range Categories {
-		if strings.EqualFold(c.Name, name) {
-			return c, true
-		}
-	}
-	return Category{}, false
-}
-
 // dedupeByID drops later jobs sharing an earlier one's ID, preserving
 // order. A single feed can list the same job twice under an identical
 // link/guid (see the package doc), so every caller-facing path applies
@@ -165,80 +247,55 @@ func dedupeByID(jobs []Job) []Job {
 	seen := make(map[string]bool, len(jobs))
 	out := make([]Job, 0, len(jobs))
 	for _, j := range jobs {
-		if seen[j.ID] {
-			continue
+		if !seen[j.ID] {
+			seen[j.ID] = true
+			out = append(out, j)
 		}
-		seen[j.ID] = true
-		out = append(out, j)
 	}
 	return out
 }
 
-func (c *Client) fetch(ctx context.Context, rawURL string) ([]Job, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", "Mozilla/5.0")
-	req.Header.Set("Accept", "application/rss+xml, application/xml;q=0.9, */*;q=0.8")
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-
-	var feed rssFeed
-	if err := xml.NewDecoder(resp.Body).Decode(&feed); err != nil {
-		return nil, fmt.Errorf("parse rss: %w", err)
-	}
-
-	jobs := make([]Job, 0, len(feed.Channel.Items))
-	for _, it := range feed.Channel.Items {
-		jobs = append(jobs, it.toJob())
-	}
-	return jobs, nil
-}
-
-// rssFeed mirrors the subset of the RSS 2.0 + media namespace structure
-// WWR's feeds actually populate.
-type rssFeed struct {
-	XMLName xml.Name   `xml:"rss"`
-	Channel rssChannel `xml:"channel"`
-}
-
-type rssChannel struct {
-	Items []rssItem `xml:"item"`
-}
-
 type rssItem struct {
-	Title       string   `xml:"title"`
-	Region      string   `xml:"region"`
-	Country     string   `xml:"country"`
-	State       string   `xml:"state"`
-	Skills      string   `xml:"skills"`
-	Category    string   `xml:"category"`
-	Type        string   `xml:"type"`
-	Description string   `xml:"description"`
-	PubDate     string   `xml:"pubDate"`
-	ExpiresAt   string   `xml:"expires_at"`
-	GUID        string   `xml:"guid"`
-	Link        string   `xml:"link"`
-	Media       rssMedia `xml:"http://search.yahoo.com/mrss content"`
-}
-
-type rssMedia struct {
-	URL string `xml:"url,attr"`
+	Title       string `xml:"title"`
+	Region      string `xml:"region"`
+	Country     string `xml:"country"`
+	State       string `xml:"state"`
+	Skills      string `xml:"skills"`
+	Category    string `xml:"category"`
+	Type        string `xml:"type"`
+	Description string `xml:"description"`
+	PubDate     string `xml:"pubDate"`
+	ExpiresAt   string `xml:"expires_at"`
+	GUID        string `xml:"guid"`
+	Link        string `xml:"link"`
+	Media       struct {
+		URL string `xml:"url,attr"`
+	} `xml:"http://search.yahoo.com/mrss content"`
 }
 
 func (it *rssItem) toJob() Job {
-	company, title := splitTitle(it.Title)
+	// Divide the raw "Company: Position" title on the first ": ". Some
+	// positions themselves contain a colon (e.g. "Education Sub Saharan
+	// Africa: Consultancy: Design and Implementation of ACSL Impact Studies"),
+	// so only the first separator counts.
+	company, title := "", it.Title
+	if before, after, ok := strings.Cut(it.Title, ": "); ok {
+		company, title = before, after
+	}
+	// The trailing URL path segment of link (falling back to guid, which is
+	// normally identical) is the opaque, stable job identifier.
+	rawID := cmp.Or(it.Link, it.GUID)
+	id := rawID
+	if u, err := url.Parse(rawID); err == nil && u.Path != "" {
+		id = path.Base(u.Path)
+	}
+	// The feeds use a fixed "Mon, 02 Jan 2006 15:04:05 -0700" timestamp format.
+	// An unparseable or empty value yields the zero time rather than an error —
+	// expires_at in particular is not guaranteed to be present on every item type.
+	posted, _ := time.Parse(time.RFC1123Z, it.PubDate)
+	expires, _ := time.Parse(time.RFC1123Z, it.ExpiresAt)
 	return Job{
-		ID:          jobID(it.Link, it.GUID),
+		ID:          id,
 		Company:     company,
 		Title:       title,
 		Category:    it.Category,
@@ -248,45 +305,9 @@ func (it *rssItem) toJob() Job {
 		Skills:      it.Skills,
 		Type:        it.Type,
 		Description: it.Description,
-		PostedAt:    parseRSSTime(it.PubDate),
-		ExpiresAt:   parseRSSTime(it.ExpiresAt),
+		PostedAt:    posted,
+		ExpiresAt:   expires,
 		URL:         it.Link,
 		LogoURL:     it.Media.URL,
 	}
-}
-
-// splitTitle divides a raw "Company: Position" title on the first ": ".
-// Some positions themselves contain a colon (e.g. "Education Sub Saharan
-// Africa: Consultancy: Design and Implementation of ACSL Impact Studies"),
-// so only the first separator counts.
-func splitTitle(raw string) (company, title string) {
-	if before, after, ok := strings.Cut(raw, ": "); ok {
-		return before, after
-	}
-	return "", raw
-}
-
-// jobID takes the trailing URL path segment from link (falling back to
-// guid, which is normally identical) as the opaque, stable job identifier.
-func jobID(link, guid string) string {
-	raw := link
-	if raw == "" {
-		raw = guid
-	}
-	if u, err := url.Parse(raw); err == nil && u.Path != "" {
-		return path.Base(u.Path)
-	}
-	return raw
-}
-
-// parseRSSTime parses the feeds' fixed "Mon, 02 Jan 2006 15:04:05 -0700"
-// timestamp format. An unparseable or empty value yields the zero time
-// rather than an error — expires_at in particular is not guaranteed to be
-// present on every item type.
-func parseRSSTime(s string) time.Time {
-	t, err := time.Parse(time.RFC1123Z, s)
-	if err != nil {
-		return time.Time{}
-	}
-	return t
 }

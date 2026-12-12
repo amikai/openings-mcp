@@ -4,6 +4,8 @@ import (
 	_ "embed"
 	"net/http"
 	"net/http/httptest"
+
+	"github.com/amikai/openings-mcp/internal/provider/mockhttp"
 )
 
 //go:embed testdata/jobs_rsp.json
@@ -15,10 +17,7 @@ var mockJobsRsp []byte
 // the real endpoint's no-op behavior. Any other path is HTTP 404. The
 // caller owns the server and must Close it.
 func NewMockServer() *httptest.Server {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/api/exposed_jobs/", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.Write(mockJobsRsp)
+	return mockhttp.Server(map[string]http.HandlerFunc{
+		"/api/exposed_jobs/": mockhttp.JSON(mockJobsRsp),
 	})
-	return httptest.NewServer(mux)
 }

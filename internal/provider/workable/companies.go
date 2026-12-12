@@ -1,12 +1,23 @@
+// Package workable provides a public job board API client and curated
+// company roster for Workable-hosted careers pages (apply.workable.com).
+//
+// Quirks observed live (2026-07-18):
+//
+//   - Search is POST /api/v3/accounts/{account}/jobs with a fixed page size of
+//     10 and cursor pagination via nextPage → body token. There is no limit.
+//   - Location objects frequently ship null region (and empty city) even when
+//     country/city are set; the OpenAPI schema marks those fields nullable.
+//   - Facet location display is account-inconsistent — present for blueground,
+//     absent on zego — so consumers rebuild labels from structured fields.
+//   - Cloudflare 403-blocks some client User-Agents (Python-urllib observed);
+//     Go's default UA and curl pass.
 package workable
 
 import (
 	_ "embed"
 	"fmt"
-	"slices"
-	"strings"
 
-	"github.com/goccy/go-yaml"
+	"github.com/amikai/openings-mcp/internal/provider/roster"
 )
 
 //go:embed companies.yaml
@@ -23,46 +34,24 @@ type RosterCompany struct {
 	Account string `yaml:"account" json:"account"`
 }
 
-// careersURLTpl formats a Workable careers page URL (e.g. "https://apply.workable.com/blueground/").
-const careersURLTpl = "https://apply.workable.com/%s/"
-
 // CareersURL returns the company's human-facing careers page, e.g.
 // https://apply.workable.com/blueground/. API calls instead pass Account
 // directly as the account parameter.
 func (c RosterCompany) CareersURL() string {
-	return fmt.Sprintf(careersURLTpl, c.Account)
+	return fmt.Sprintf("https://apply.workable.com/%s/", c.Account)
 }
 
-// Companies holds every confirmed Workable company, sorted by company name.
-var Companies = mustLoadCompanies()
-
-// CompaniesByAccount looks up a confirmed company by account subdomain. Keys
-// are lowercased, so callers must lowercase their input before indexing.
-var CompaniesByAccount = buildAccountIndex(Companies)
-
-// mustLoadCompanies parses the embedded companies.yaml. A parse failure is a
-// build-time bug in a file this package owns, not a runtime condition to
-// recover from.
-func mustLoadCompanies() []RosterCompany {
-	var cs []RosterCompany
-	if err := yaml.Unmarshal(companiesYAML, &cs); err != nil {
-		panic(fmt.Sprintf("workable: parse companies.yaml: %v", err))
-	}
-	slices.SortFunc(cs, func(a, b RosterCompany) int { return strings.Compare(a.Name, b.Name) })
-	return cs
-}
+var (
+	// Companies holds every confirmed Workable company, sorted by company name.
+	Companies = roster.MustLoad("workable", companiesYAML, func(c RosterCompany) string { return c.Name })
+	// CompaniesByAccount looks up a confirmed company by account subdomain. Keys
+	// are lowercased, so callers must lowercase their input before indexing.
+	CompaniesByAccount = buildAccountIndex(Companies)
+)
 
 // buildAccountIndex keeps the first row on a duplicate account, so a data bug
 // in companies.yaml degrades to "one entry ignored" rather than an
 // unpredictable pick between rows.
 func buildAccountIndex(cs []RosterCompany) map[string]RosterCompany {
-	m := make(map[string]RosterCompany, len(cs))
-	for _, c := range cs {
-		slug := strings.ToLower(c.Account)
-		if _, ok := m[slug]; ok {
-			continue
-		}
-		m[slug] = c
-	}
-	return m
+	return roster.Index(cs, func(c RosterCompany) string { return c.Account })
 }

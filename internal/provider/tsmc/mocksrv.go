@@ -4,6 +4,8 @@ import (
 	_ "embed"
 	"net/http"
 	"net/http/httptest"
+
+	"github.com/amikai/openings-mcp/internal/provider/mockhttp"
 )
 
 //go:embed testdata/jobs_rsp.html
@@ -16,15 +18,8 @@ var mockJobDetailRsp []byte
 // with canned fixture responses, so tests never hit the real site. The caller
 // owns the server and must Close it.
 func NewMockServer() *httptest.Server {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/zh_TW/careers/SearchJobs/", serveMockHTML(mockJobsRsp))
-	mux.HandleFunc("/zh_TW/careers/JobDetail", serveMockHTML(mockJobDetailRsp))
-	return httptest.NewServer(mux)
-}
-
-func serveMockHTML(data []byte) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Write(data)
-	}
+	return mockhttp.Server(map[string]http.HandlerFunc{
+		"/zh_TW/careers/SearchJobs/": mockhttp.HTML(mockJobsRsp),
+		"/zh_TW/careers/JobDetail":   mockhttp.HTML(mockJobDetailRsp),
+	})
 }

@@ -1,3 +1,5 @@
+// Package remotefirstjobs provides a client for RemoteFirstJobs' public
+// jobs API. See openapi.yaml for the surface and its verified quirks.
 package remotefirstjobs
 
 import (
@@ -45,11 +47,10 @@ func (c *Client) FindJob(ctx context.Context, id string, opts FindOptions) (*Job
 		}
 		result, ok := res.(*SearchJobsResult)
 		if !ok {
-			errRes, isErr := res.(*Error)
-			if !isErr {
-				return nil, fmt.Errorf("search page %d: unexpected response type %T", page, res)
+			if errRes, isErr := res.(*Error); isErr {
+				return nil, fmt.Errorf("search page %d: %w", page, errRes)
 			}
-			return nil, fmt.Errorf("search page %d: %w", page, errRes)
+			return nil, fmt.Errorf("search page %d: unexpected response type %T", page, res)
 		}
 		for i := range result.Jobs {
 			if result.Jobs[i].ID == id {

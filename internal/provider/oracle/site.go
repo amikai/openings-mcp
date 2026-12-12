@@ -1,6 +1,7 @@
 package oracle
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -12,9 +13,8 @@ import (
 	"unicode"
 
 	"github.com/PuerkitoBio/goquery"
+	"github.com/amikai/openings-mcp/internal/provider/httpx"
 )
-
-const discoveryUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
 // ErrJobNotFound indicates that Oracle returned an empty detail collection.
 var ErrJobNotFound = errors.New("oracle: job not found")
@@ -32,8 +32,21 @@ type Site struct {
 
 // JobURL returns the human-facing URL for a public requisition.
 func (s Site) JobURL(id string) string {
-	base := strings.TrimSuffix(s.CareersURL, "/jobs")
-	return base + "/job/" + url.PathEscape(id)
+	return strings.TrimSuffix(s.CareersURL, "/jobs") + "/job/" + url.PathEscape(id)
+}
+
+func validateHTTPURL(raw, label string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return nil, fmt.Errorf("parse %s: %w", label, err)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return nil, fmt.Errorf("%s must use http or https", label)
+	}
+	if u.Hostname() == "" {
+		return nil, fmt.Errorf("%s must include a host", label)
+	}
+	return u, nil
 }
 
 // DiscoverSite fetches a Candidate Experience page and reads its API origin,
@@ -41,29 +54,19 @@ func (s Site) JobURL(id string) string {
 // Older Oracle themes omit data-apibaseurl and data-sitenumber; those fall back
 // to the page origin and public site alias.
 func DiscoverSite(ctx context.Context, rawURL string, httpClient *http.Client) (Site, error) {
-	pageURL, err := url.Parse(rawURL)
+	pageURL, err := validateHTTPURL(rawURL, "careers url")
 	if err != nil {
-		return Site{}, fmt.Errorf("parse careers url: %w", err)
+		return Site{}, err
 	}
-	if pageURL.Scheme != "http" && pageURL.Scheme != "https" {
-		return Site{}, fmt.Errorf("careers url must use http or https")
-	}
-	if pageURL.Hostname() == "" {
-		return Site{}, errors.New("careers url must include a host")
-	}
-
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL.String(), nil)
 	if err != nil {
 		return Site{}, fmt.Errorf("create careers request: %w", err)
 	}
 	req.Header.Set("Accept", "text/html,application/xhtml+xml")
 	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
-	req.Header.Set("User-Agent", discoveryUserAgent)
+	req.Header.Set("User-Agent", httpx.BrowserUA)
 
-	if httpClient == nil {
-		httpClient = http.DefaultClient
-	}
-	resp, err := httpClient.Do(req)
+	resp, err := cmp.Or(httpClient, http.DefaultClient).Do(req)
 	if err != nil {
 		return Site{}, fmt.Errorf("fetch careers page: %w", err)
 	}
@@ -71,7 +74,6 @@ func DiscoverSite(ctx context.Context, rawURL string, httpClient *http.Client) (
 	if resp.StatusCode != http.StatusOK {
 		return Site{}, fmt.Errorf("fetch careers page: http %d", resp.StatusCode)
 	}
-
 	doc, err := goquery.NewDocumentFromReader(resp.Body)
 	if err != nil {
 		return Site{}, fmt.Errorf("parse careers page: %w", err)
@@ -84,9 +86,8 @@ func parseSiteDocument(doc *goquery.Document, pageURL *url.URL) (Site, error) {
 	if base.Length() == 0 {
 		return Site{}, errors.New("oracle: careers page has no base element")
 	}
-
 	baseURL := pageURL
-	if href, ok := base.Attr("href"); ok && strings.TrimSpace(href) != "" {
+	if href := strings.TrimSpace(base.AttrOr("href", "")); href != "" {
 		ref, err := url.Parse(href)
 		if err != nil {
 			return Site{}, fmt.Errorf("oracle: parse base href: %w", err)
@@ -102,34 +103,23 @@ func parseSiteDocument(doc *goquery.Document, pageURL *url.URL) (Site, error) {
 		return Site{}, fmt.Errorf("oracle: unrecognized candidate experience path %q", pageURL.Path)
 	}
 
-	siteNumber := strings.TrimSpace(base.AttrOr("data-sitenumber", ""))
-	if siteNumber == "" {
-		siteNumber = siteAlias
-	}
+	siteNumber := cmp.Or(strings.TrimSpace(base.AttrOr("data-sitenumber", "")), siteAlias)
 	if err := validateFinderAtom("site number", siteNumber); err != nil {
 		return Site{}, err
 	}
 
-	apiBaseURL := originURL(pageURL)
+	apiBaseURL := (&url.URL{Scheme: pageURL.Scheme, Host: pageURL.Host}).String()
 	if rawAPIBase := strings.TrimSpace(base.AttrOr("data-apibaseurl", "")); rawAPIBase != "" {
-		apiURL, err := url.Parse(rawAPIBase)
+		apiURL, err := validateHTTPURL(rawAPIBase, "oracle: api base url")
 		if err != nil {
-			return Site{}, fmt.Errorf("oracle: parse api base url: %w", err)
-		}
-		if apiURL.Scheme != "http" && apiURL.Scheme != "https" {
-			return Site{}, errors.New("oracle: api base url must use http or https")
-		}
-		if apiURL.Hostname() == "" {
-			return Site{}, errors.New("oracle: api base url must include a host")
+			return Site{}, err
 		}
 		apiBaseURL = strings.TrimRight(apiURL.String(), "/")
 	}
 
 	careersBase := *baseURL
-	careersBase.RawQuery = ""
-	careersBase.Fragment = ""
+	careersBase.RawQuery, careersBase.Fragment, careersBase.RawPath = "", "", ""
 	careersBase.Path = strings.TrimRight(careersBase.Path, "/") + "/jobs"
-	careersBase.RawPath = ""
 
 	return Site{
 		CareersURL: careersBase.String(),
@@ -141,23 +131,19 @@ func parseSiteDocument(doc *goquery.Document, pageURL *url.URL) (Site, error) {
 }
 
 func candidateExperiencePath(rawPath string) (language, site string, ok bool) {
-	segments := strings.Split(strings.Trim(rawPath, "/"), "/")
-	for i := 0; i+4 < len(segments); i++ {
-		if !strings.EqualFold(segments[i], "hcmUI") ||
-			!strings.EqualFold(segments[i+1], "CandidateExperience") ||
-			!strings.EqualFold(segments[i+3], "sites") {
+	segs := strings.Split(strings.Trim(rawPath, "/"), "/")
+	for i := 0; i+4 < len(segs); i++ {
+		if !strings.EqualFold(segs[i], "hcmUI") ||
+			!strings.EqualFold(segs[i+1], "CandidateExperience") ||
+			!strings.EqualFold(segs[i+3], "sites") {
 			continue
 		}
-		if segments[i+2] == "" || segments[i+4] == "" {
+		if segs[i+2] == "" || segs[i+4] == "" {
 			return "", "", false
 		}
-		return segments[i+2], segments[i+4], true
+		return segs[i+2], segs[i+4], true
 	}
 	return "", "", false
-}
-
-func originURL(u *url.URL) string {
-	return (&url.URL{Scheme: u.Scheme, Host: u.Host}).String()
 }
 
 // Facet names one standard Oracle Candidate Experience facet.
@@ -173,12 +159,12 @@ const (
 	FacetWorkplaceType Facet = "workplace-type"
 )
 
-type facetDefinition struct {
+type facetDef struct {
 	listToken string
 	selected  string
 }
 
-var facetDefinitions = map[Facet]facetDefinition{
+var facetDefs = map[Facet]facetDef{
 	FacetTitle:         {listToken: "TITLES", selected: "selectedTitlesFacet"},
 	FacetLocation:      {listToken: "LOCATIONS", selected: "selectedLocationsFacet"},
 	FacetCategory:      {listToken: "CATEGORIES", selected: "selectedCategoriesFacet"},
@@ -199,17 +185,15 @@ var allFacets = []Facet{
 }
 
 // AllFacets returns the standard facets in stable Oracle request order.
-func AllFacets() []Facet {
-	return append([]Facet(nil), allFacets...)
-}
+func AllFacets() []Facet { return append([]Facet(nil), allFacets...) }
 
 // ParseFacet parses a CLI/API facet name.
 func ParseFacet(value string) (Facet, error) {
-	facet := Facet(strings.ToLower(strings.TrimSpace(value)))
-	if _, ok := facetDefinitions[facet]; !ok {
+	f := Facet(strings.ToLower(strings.TrimSpace(value)))
+	if _, ok := facetDefs[f]; !ok {
 		return "", fmt.Errorf("unknown facet %q", value)
 	}
-	return facet, nil
+	return f, nil
 }
 
 // SearchRequest describes one server-side requisition search.
@@ -270,14 +254,12 @@ type SiteClient struct {
 	api  *Client
 }
 
-type acceptJSONTransport struct {
-	base http.RoundTripper
-}
+type acceptJSONTransport struct{ base http.RoundTripper }
 
-func (t acceptJSONTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	cloned := request.Clone(request.Context())
-	cloned.Header.Set("Accept", "application/json")
-	return t.base.RoundTrip(cloned)
+func (t acceptJSONTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	c := req.Clone(req.Context())
+	c.Header.Set("Accept", "application/json")
+	return t.base.RoundTrip(c)
 }
 
 // NewSiteClient constructs a client for a previously discovered site.
@@ -288,28 +270,15 @@ func NewSiteClient(site Site, httpClient *http.Client) (*SiteClient, error) {
 	if err := validateFinderAtom("site number", site.SiteNumber); err != nil {
 		return nil, err
 	}
-	opts := []ClientOption{WithClient(withJSONAccept(httpClient))}
-	api, err := NewClient(site.APIBaseURL, opts...)
+	hc := *cmp.Or(httpClient, http.DefaultClient)
+	hc.Transport = acceptJSONTransport{base: cmp.Or(hc.Transport, http.DefaultTransport)}
+	api, err := NewClient(site.APIBaseURL, WithClient(&hc))
 	if err != nil {
 		return nil, fmt.Errorf("oracle: create api client: %w", err)
 	}
 	return &SiteClient{site: site, api: api}, nil
 }
 
-func withJSONAccept(httpClient *http.Client) *http.Client {
-	if httpClient == nil {
-		httpClient = http.DefaultClient
-	}
-	cloned := *httpClient
-	transport := cloned.Transport
-	if transport == nil {
-		transport = http.DefaultTransport
-	}
-	cloned.Transport = acceptJSONTransport{base: transport}
-	return &cloned
-}
-
-// DiscoverClient discovers a careers URL and returns a bound API client.
 func DiscoverClient(ctx context.Context, rawURL string, httpClient *http.Client) (*SiteClient, error) {
 	site, err := DiscoverSite(ctx, rawURL, httpClient)
 	if err != nil {
@@ -318,171 +287,164 @@ func DiscoverClient(ctx context.Context, rawURL string, httpClient *http.Client)
 	return NewSiteClient(site, httpClient)
 }
 
-// Site returns the discovered site metadata.
-func (c *SiteClient) Site() Site {
-	return c.site
-}
+func (c *SiteClient) Site() Site { return c.site }
 
-const siteSearchFields = "TotalJobsCount,Limit,Offset;" +
-	"requisitionList:Id,Title,PostedDate,PrimaryLocation,WorkplaceType,WorkplaceTypeCode;" +
-	"requisitionList.secondaryLocations:Name;" +
-	"titlesFacet:Id,Name,TotalCount;locationsFacet:Id,Name,TotalCount;" +
-	"categoriesFacet:Id,Name,TotalCount;postingDatesFacet:Id,Name,TotalCount;" +
-	"workLocationsFacet:Id,Name,TotalCount;organizationsFacet:Id,Name,TotalCount;" +
-	"workplaceTypesFacet:Id,Name,TotalCount"
+const (
+	siteSearchFields = "TotalJobsCount,Limit,Offset;" +
+		"requisitionList:Id,Title,PostedDate,PrimaryLocation,WorkplaceType,WorkplaceTypeCode;" +
+		"requisitionList.secondaryLocations:Name;" +
+		"titlesFacet:Id,Name,TotalCount;locationsFacet:Id,Name,TotalCount;" +
+		"categoriesFacet:Id,Name,TotalCount;postingDatesFacet:Id,Name,TotalCount;" +
+		"workLocationsFacet:Id,Name,TotalCount;organizationsFacet:Id,Name,TotalCount;" +
+		"workplaceTypesFacet:Id,Name,TotalCount"
+	siteDetailFields = "Id,Title,ExternalPostedStartDate,PrimaryLocation,WorkplaceType," +
+		"ExternalDescriptionStr,CorporateDescriptionStr,ExternalResponsibilitiesStr," +
+		"ExternalQualificationsStr;secondaryLocations:Name"
+)
 
-const siteDetailFields = "Id,Title,ExternalPostedStartDate,PrimaryLocation,WorkplaceType," +
-	"ExternalDescriptionStr,CorporateDescriptionStr,ExternalResponsibilitiesStr," +
-	"ExternalQualificationsStr;secondaryLocations:Name"
-
-// Search runs one server-side search page.
-func (c *SiteClient) Search(ctx context.Context, request SearchRequest) (*SearchResult, error) {
-	if request.Limit < 1 || request.Limit > 100 {
-		return nil, fmt.Errorf("oracle: limit must be between 1 and 100, got %d", request.Limit)
+func (c *SiteClient) Search(ctx context.Context, req SearchRequest) (*SearchResult, error) {
+	if req.Limit < 1 || req.Limit > 100 {
+		return nil, fmt.Errorf("oracle: limit must be between 1 and 100, got %d", req.Limit)
 	}
-	if request.Offset < 0 {
-		return nil, fmt.Errorf("oracle: offset must be >= 0, got %d", request.Offset)
+	if req.Offset < 0 {
+		return nil, fmt.Errorf("oracle: offset must be >= 0, got %d", req.Offset)
 	}
-
-	finder, err := c.searchFinder(request)
+	finder, err := c.searchFinder(req)
 	if err != nil {
 		return nil, err
 	}
-	language := languageOrDefault(c.site.Language)
-	response, err := c.api.SearchJobs(ctx, SearchJobsParams{
+	lang := NewOptString(cmp.Or(c.site.Language, "en"))
+	resp, err := c.api.SearchJobs(ctx, SearchJobsParams{
 		OnlyData:       SearchJobsOnlyDataTrue,
 		Fields:         NewOptString(siteSearchFields),
 		Finder:         finder,
-		AcceptLanguage: NewOptString(language),
-		OraIrcLanguage: NewOptString(language),
+		AcceptLanguage: lang,
+		OraIrcLanguage: lang,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("oracle: search jobs: %w", err)
 	}
-	if len(response.Items) != 1 {
-		return nil, fmt.Errorf("oracle: search returned %d state items", len(response.Items))
+	if len(resp.Items) != 1 {
+		return nil, fmt.Errorf("oracle: search returned %d state items", len(resp.Items))
 	}
-
-	page := response.Items[0]
-	result := &SearchResult{
-		Total:  page.TotalJobsCount,
-		Limit:  page.Limit,
-		Offset: page.Offset,
-		Jobs:   make([]JobSummary, 0, len(page.RequisitionList)),
+	p := resp.Items[0]
+	res := &SearchResult{
+		Total:  p.TotalJobsCount,
+		Limit:  p.Limit,
+		Offset: p.Offset,
+		Jobs:   make([]JobSummary, 0, len(p.RequisitionList)),
 		Facets: make(map[Facet][]FacetOption),
 	}
-	for _, item := range page.RequisitionList {
-		result.Jobs = append(result.Jobs, JobSummary{
-			ID:                 item.ID.Or(""),
+	for _, item := range p.RequisitionList {
+		id := item.ID.Or("")
+		res.Jobs = append(res.Jobs, JobSummary{
+			ID:                 id,
 			Title:              item.Title.Or(""),
 			PostedAt:           item.PostedDate.Or(time.Time{}),
 			PrimaryLocation:    item.PrimaryLocation.Or(""),
 			SecondaryLocations: secondaryLocationNames(item.SecondaryLocations),
 			WorkplaceType:      item.WorkplaceType.Or(""),
 			WorkplaceTypeCode:  item.WorkplaceTypeCode.Or(""),
-			URL:                c.site.JobURL(item.ID.Or("")),
+			URL:                c.site.JobURL(id),
 		})
 	}
-	addStringFacets(result.Facets, FacetTitle, page.TitlesFacet)
-	addIntegerFacets(result.Facets, FacetLocation, page.LocationsFacet)
-	addIntegerFacets(result.Facets, FacetCategory, page.CategoriesFacet)
-	addIntegerFacets(result.Facets, FacetPostingDate, page.PostingDatesFacet)
-	addIntegerFacets(result.Facets, FacetWorkLocation, page.WorkLocationsFacet)
-	addIntegerFacets(result.Facets, FacetOrganization, page.OrganizationsFacet)
-	addStringFacets(result.Facets, FacetWorkplaceType, page.WorkplaceTypesFacet)
-	if len(result.Facets) == 0 {
-		result.Facets = nil
+	addStringFacets(res.Facets, FacetTitle, p.TitlesFacet)
+	addIntegerFacets(res.Facets, FacetLocation, p.LocationsFacet)
+	addIntegerFacets(res.Facets, FacetCategory, p.CategoriesFacet)
+	addIntegerFacets(res.Facets, FacetPostingDate, p.PostingDatesFacet)
+	addIntegerFacets(res.Facets, FacetWorkLocation, p.WorkLocationsFacet)
+	addIntegerFacets(res.Facets, FacetOrganization, p.OrganizationsFacet)
+	addStringFacets(res.Facets, FacetWorkplaceType, p.WorkplaceTypesFacet)
+	if len(res.Facets) == 0 {
+		res.Facets = nil
 	}
-	return result, nil
+	return res, nil
 }
 
-// Detail fetches one public requisition by ID.
 func (c *SiteClient) Detail(ctx context.Context, id string) (*Job, error) {
-	id = strings.TrimSpace(id)
-	if id == "" {
+	if id = strings.TrimSpace(id); id == "" {
 		return nil, errors.New("oracle: job id is required")
 	}
-	language := languageOrDefault(c.site.Language)
-	response, err := c.api.GetJobDetail(ctx, GetJobDetailParams{
+	lang := NewOptString(cmp.Or(c.site.Language, "en"))
+	resp, err := c.api.GetJobDetail(ctx, GetJobDetailParams{
 		OnlyData:       GetJobDetailOnlyDataTrue,
 		Fields:         NewOptString(siteDetailFields),
 		Finder:         fmt.Sprintf(`ById;Id="%s",siteNumber=%s`, escapeFinderString(id), c.site.SiteNumber),
-		AcceptLanguage: NewOptString(language),
-		OraIrcLanguage: NewOptString(language),
+		AcceptLanguage: lang,
+		OraIrcLanguage: lang,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("oracle: get job detail: %w", err)
 	}
-	if len(response.Items) == 0 {
+	if len(resp.Items) == 0 {
 		return nil, fmt.Errorf("oracle: job %q: %w", id, ErrJobNotFound)
 	}
-	if len(response.Items) != 1 {
-		return nil, fmt.Errorf("oracle: job %q returned %d detail items", id, len(response.Items))
+	if len(resp.Items) != 1 {
+		return nil, fmt.Errorf("oracle: job %q returned %d detail items", id, len(resp.Items))
 	}
-
-	item := response.Items[0]
+	it := resp.Items[0]
 	return &Job{
-		ID:                       item.ID.Or(""),
-		Title:                    item.Title.Or(""),
-		PostedAt:                 item.ExternalPostedStartDate.Or(time.Time{}),
-		PrimaryLocation:          item.PrimaryLocation.Or(""),
-		SecondaryLocations:       secondaryLocationNames(item.SecondaryLocations),
-		WorkplaceType:            item.WorkplaceType.Or(""),
-		DescriptionHTML:          item.ExternalDescriptionStr.Or(""),
-		CorporateDescriptionHTML: item.CorporateDescriptionStr.Or(""),
-		ResponsibilitiesHTML:     item.ExternalResponsibilitiesStr.Or(""),
-		QualificationsHTML:       item.ExternalQualificationsStr.Or(""),
+		ID:                       it.ID.Or(""),
+		Title:                    it.Title.Or(""),
+		PostedAt:                 it.ExternalPostedStartDate.Or(time.Time{}),
+		PrimaryLocation:          it.PrimaryLocation.Or(""),
+		SecondaryLocations:       secondaryLocationNames(it.SecondaryLocations),
+		WorkplaceType:            it.WorkplaceType.Or(""),
+		DescriptionHTML:          it.ExternalDescriptionStr.Or(""),
+		CorporateDescriptionHTML: it.CorporateDescriptionStr.Or(""),
+		ResponsibilitiesHTML:     it.ExternalResponsibilitiesStr.Or(""),
+		QualificationsHTML:       it.ExternalQualificationsStr.Or(""),
 		URL:                      c.site.JobURL(id),
 	}, nil
 }
 
-func (c *SiteClient) searchFinder(request SearchRequest) (string, error) {
-	facetTokens := make([]string, 0, len(request.Facets))
-	seenFacets := make(map[Facet]bool, len(request.Facets))
-	for _, facet := range request.Facets {
-		definition, ok := facetDefinitions[facet]
+func (c *SiteClient) searchFinder(req SearchRequest) (string, error) {
+	tokens := make([]string, 0, len(req.Facets))
+	seen := make(map[Facet]bool, len(req.Facets))
+	for _, f := range req.Facets {
+		def, ok := facetDefs[f]
 		if !ok {
-			return "", fmt.Errorf("oracle: unknown facet %q", facet)
+			return "", fmt.Errorf("oracle: unknown facet %q", f)
 		}
-		if seenFacets[facet] {
-			continue
+		if !seen[f] {
+			seen[f] = true
+			tokens = append(tokens, def.listToken)
 		}
-		seenFacets[facet] = true
-		facetTokens = append(facetTokens, definition.listToken)
 	}
-	if len(facetTokens) == 0 {
-		facetTokens = append(facetTokens, "NONE")
+	if len(tokens) == 0 {
+		tokens = []string{"NONE"}
 	}
-
 	parts := []string{
 		"siteNumber=" + c.site.SiteNumber,
-		"facetsList=" + strings.Join(facetTokens, ";"),
-		"limit=" + strconv.Itoa(request.Limit),
-		"offset=" + strconv.Itoa(request.Offset),
+		"facetsList=" + strings.Join(tokens, ";"),
+		"limit=" + strconv.Itoa(req.Limit),
+		"offset=" + strconv.Itoa(req.Offset),
 		"sortBy=POSTING_DATES_DESC",
 	}
-	if request.Keyword != "" {
-		parts = append(parts, `keyword="`+escapeFinderString(request.Keyword)+`"`)
+	if req.Keyword != "" {
+		parts = append(parts, `keyword="`+escapeFinderString(req.Keyword)+`"`)
 	}
-	for _, facet := range allFacets {
-		values := request.Filters[facet]
-		if len(values) == 0 {
+	for _, f := range allFacets {
+		vals := req.Filters[f]
+		if len(vals) == 0 {
 			continue
 		}
-		definition := facetDefinitions[facet]
-		clean := make([]string, 0, len(values))
-		for _, value := range values {
-			value = strings.TrimSpace(value)
-			if err := validateFacetValue(facet, value); err != nil {
-				return "", err
+		clean := make([]string, 0, len(vals))
+		for _, v := range vals {
+			v = strings.TrimSpace(v)
+			if v == "" {
+				return "", fmt.Errorf("oracle: facet %q has an empty value", f)
 			}
-			clean = append(clean, value)
+			if strings.ContainsAny(v, ",;\"") {
+				return "", fmt.Errorf("oracle: facet %q value %q contains finder syntax", f, v)
+			}
+			clean = append(clean, v)
 		}
-		parts = append(parts, definition.selected+"="+strings.Join(clean, ";"))
+		parts = append(parts, facetDefs[f].selected+"="+strings.Join(clean, ";"))
 	}
-	for facet := range request.Filters {
-		if _, ok := facetDefinitions[facet]; !ok {
-			return "", fmt.Errorf("oracle: unknown facet filter %q", facet)
+	for f := range req.Filters {
+		if _, ok := facetDefs[f]; !ok {
+			return "", fmt.Errorf("oracle: unknown facet filter %q", f)
 		}
 	}
 	return "findReqs;" + strings.Join(parts, ","), nil
@@ -503,68 +465,42 @@ func validateFinderAtom(name, value string) error {
 	return nil
 }
 
-func validateFacetValue(facet Facet, value string) error {
-	if value == "" {
-		return fmt.Errorf("oracle: facet %q has an empty value", facet)
-	}
-	if strings.ContainsAny(value, ",;\"") {
-		return fmt.Errorf("oracle: facet %q value %q contains finder syntax", facet, value)
-	}
-	return nil
+func escapeFinderString(v string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(v, `\`, `\\`), `"`, `\"`)
 }
 
-func escapeFinderString(value string) string {
-	value = strings.ReplaceAll(value, `\`, `\\`)
-	return strings.ReplaceAll(value, `"`, `\"`)
-}
-
-func languageOrDefault(language string) string {
-	if language == "" {
-		return "en"
-	}
-	return language
-}
-
-func secondaryLocationNames(locations []SecondaryLocation) []string {
-	names := make([]string, 0, len(locations))
-	for _, location := range locations {
-		if name := strings.TrimSpace(location.Name.Or("")); name != "" {
+func secondaryLocationNames(locs []SecondaryLocation) []string {
+	names := make([]string, 0, len(locs))
+	for _, l := range locs {
+		if name := strings.TrimSpace(l.Name.Or("")); name != "" {
 			names = append(names, name)
 		}
 	}
 	return names
 }
 
-func addStringFacets(target map[Facet][]FacetOption, facet Facet, values []StringFacet) {
-	if len(values) == 0 {
+func addStringFacets(target map[Facet][]FacetOption, facet Facet, vals []StringFacet) {
+	if len(vals) == 0 {
 		return
 	}
-	options := make([]FacetOption, 0, len(values))
-	for _, value := range values {
-		options = append(options, FacetOption{
-			ID:    value.ID.Or(""),
-			Name:  value.Name.Or(""),
-			Count: value.TotalCount.Or(0),
-		})
+	opts := make([]FacetOption, len(vals))
+	for i, v := range vals {
+		opts[i] = FacetOption{ID: v.ID.Or(""), Name: v.Name.Or(""), Count: v.TotalCount.Or(0)}
 	}
-	target[facet] = options
+	target[facet] = opts
 }
 
-func addIntegerFacets(target map[Facet][]FacetOption, facet Facet, values []IntegerFacet) {
-	if len(values) == 0 {
+func addIntegerFacets(target map[Facet][]FacetOption, facet Facet, vals []IntegerFacet) {
+	if len(vals) == 0 {
 		return
 	}
-	options := make([]FacetOption, 0, len(values))
-	for _, value := range values {
-		id, ok := value.ID.Get()
-		option := FacetOption{
-			Name:  value.Name.Or(""),
-			Count: value.TotalCount.Or(0),
+	opts := make([]FacetOption, len(vals))
+	for i, v := range vals {
+		id := ""
+		if n, ok := v.ID.Get(); ok {
+			id = strconv.FormatInt(n, 10)
 		}
-		if ok {
-			option.ID = strconv.FormatInt(id, 10)
-		}
-		options = append(options, option)
+		opts[i] = FacetOption{ID: id, Name: v.Name.Or(""), Count: v.TotalCount.Or(0)}
 	}
-	target[facet] = options
+	target[facet] = opts
 }

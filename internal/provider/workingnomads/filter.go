@@ -3,7 +3,7 @@ package workingnomads
 import "strings"
 
 // FilterOptions narrows a jobs dump client-side. Working Nomads has no
-// server-side search — see doc.go — so this is the only way to narrow
+// server-side search — see the package doc — so this is the only way to narrow
 // results. Zero-valued fields don't filter; set fields must all match
 // (AND semantics).
 type FilterOptions struct {
@@ -12,7 +12,7 @@ type FilterOptions struct {
 	Keyword string
 	// Category is a case-insensitive substring of the job's category
 	// (e.g. "Development", "Design"); there is no fixed enum to match
-	// exactly against, see doc.go.
+	// exactly against, see the package doc.
 	Category string
 	// Company is a case-insensitive substring of the company name.
 	Company string
