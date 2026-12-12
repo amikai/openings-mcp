@@ -6,69 +6,18 @@ import (
 	"fmt"
 
 	"github.com/amikai/openings-mcp/internal/provider/cake"
-	"github.com/jaytaylor/html2text"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// cakeSearchInputRawSchema is hand-written JSON kept aligned with
+// cakeSearchInputSchema is hand-written JSON kept aligned with
 // openapi.yaml's JobSearchRequest/JobSearchFilters: a flat property list
 // instead of the query/sort_by/filters nesting. Enum values are the API's
 // own slugs, which the converter casts back to the generated types.
-var cakeSearchInputRawSchema = []byte(`{
-	"type": "object",
-	"properties": {
-		"keyword": {
-			"type": "string",
-			"description": "Free-text keyword search.",
-			"minLength": 1
-		},
-		"location": {
-			"type": "string",
-			"description": "Location name as shown on Cake.me, localized English or Chinese, e.g. \"Taiwan\", \"台灣\", \"Taipei City, Taiwan\".",
-			"minLength": 1
-		},
-		"job_type": {
-			"type": "string",
-			"description": "Employment type.",
-			"enum": ["full_time", "part_time", "internship", "contract", "freelance", "temporary", "volunteer"]
-		},
-		"seniority": {
-			"type": "array",
-			"description": "Seniority levels, OR'd together.",
-			"minItems": 1,
-			"uniqueItems": true,
-			"items": {
-				"type": "string",
-				"enum": ["internship_level", "entry_level", "associate", "mid_senior_level", "director", "executive"]
-			}
-		},
-		"remote": {
-			"type": "string",
-			"description": "Remote-work policy. Omit to include all.",
-			"enum": ["no_remote_work", "partial_remote_work", "optional_remote_work", "full_remote_work"]
-		},
-		"sort": {
-			"type": "string",
-			"description": "Result order. Defaults to popularity.",
-			"enum": ["popularity", "latest"],
-			"default": "popularity"
-		},
-		"page": {
-			"type": "integer",
-			"description": "1-based page number.",
-			"minimum": 1,
-			"default": 1
-		}
-	},
-	"required": ["keyword", "location"],
-	"additionalProperties": false
-}`)
-
-var cakeSearchInputSchema = mustSchema(cakeSearchInputRawSchema)
+var cakeSearchInputSchema = mustSchema([]byte(`{"type":"object","properties":{"keyword":{"type":"string","description":"Free-text keyword search.","minLength":1},"location":{"type":"string","description":"Location name as shown on Cake.me, localized English or Chinese, e.g. \"Taiwan\", \"台灣\", \"Taipei City, Taiwan\".","minLength":1},"job_type":{"type":"string","description":"Employment type.","enum":["full_time","part_time","internship","contract","freelance","temporary","volunteer"]},` + enumArrayProp("seniority", "Seniority levels, OR'd together.", "internship_level", "entry_level", "associate", "mid_senior_level", "director", "executive") + `,"remote":{"type":"string","description":"Remote-work policy. Omit to include all.","enum":["no_remote_work","partial_remote_work","optional_remote_work","full_remote_work"]},"sort":{"type":"string","description":"Result order. Defaults to popularity.","enum":["popularity","latest"],"default":"popularity"},"page":{"type":"integer","description":"1-based page number.","minimum":1,"default":1}},"required":["keyword","location"],"additionalProperties":false}`))
 
 type cakeSearchInput struct {
-	Keyword   string   `json:"keyword"`  // required
-	Location  string   `json:"location"` // required
+	Keyword   string   `json:"keyword"`
+	Location  string   `json:"location"`
 	JobType   string   `json:"job_type,omitempty"`
 	Seniority []string `json:"seniority,omitempty"`
 	Remote    string   `json:"remote,omitempty"`
@@ -110,101 +59,39 @@ type cakeJobSummary struct {
 }
 
 func cakeMCPToHTTPRequest(in *cakeSearchInput) (*cake.JobSearchRequest, error) {
-	var req cake.JobSearchRequest
 	// The schema already marks keyword and location required; this guards
 	// direct callers and clients that skip schema validation.
 	if in.Keyword == "" {
 		return nil, errors.New("keyword is required")
 	}
-	req.Query = in.Keyword
-
 	if in.Location == "" {
 		return nil, errors.New("location is required")
 	}
-	req.Filters.Locations = []string{in.Location}
-
 	// The Cake API rejects requests without sort_by, so default to
 	// popularity when sort is omitted.
-	req.SortBy = cake.JobSearchRequestSortByPopularity
-	if in.Sort != "" {
-		sort := cake.JobSearchRequestSortBy(in.Sort)
-		if err := sort.Validate(); err != nil {
-			return nil, fmt.Errorf("invalid sort %q: %w", in.Sort, err)
-		}
-		req.SortBy = sort
+	req := cake.JobSearchRequest{
+		Query:   in.Keyword,
+		SortBy:  cake.JobSearchRequestSortByPopularity,
+		Filters: cake.JobSearchFilters{Locations: []string{in.Location}},
 	}
-
-	if in.JobType != "" {
-		jobType := cake.JobSearchFiltersJobTypesItem(in.JobType)
-		if err := jobType.Validate(); err != nil {
-			return nil, fmt.Errorf("invalid job_type %q: %w", in.JobType, err)
-		}
-		req.Filters.JobTypes = []cake.JobSearchFiltersJobTypesItem{jobType}
+	if err := firstErr(
+		validateOptEnum(in.Sort, "sort", func(v cake.JobSearchRequestSortBy) { req.SortBy = v }),
+		validateOptEnum(in.JobType, "job_type", func(v cake.JobSearchFiltersJobTypesItem) {
+			req.Filters.JobTypes = []cake.JobSearchFiltersJobTypesItem{v}
+		}),
+		func() error {
+			var err error
+			req.Filters.SeniorityLevels, err = validateEnums[cake.JobSearchFiltersSeniorityLevelsItem](in.Seniority, "seniority")
+			return err
+		}(),
+		validateOptEnum(in.Remote, "remote", func(v cake.JobSearchFiltersRemoteItem) { req.Filters.Remote = []cake.JobSearchFiltersRemoteItem{v} }),
+	); err != nil {
+		return nil, err
 	}
-
-	for _, slug := range in.Seniority {
-		seniority := cake.JobSearchFiltersSeniorityLevelsItem(slug)
-		if err := seniority.Validate(); err != nil {
-			return nil, fmt.Errorf("invalid seniority %q: %w", slug, err)
-		}
-		req.Filters.SeniorityLevels = append(req.Filters.SeniorityLevels, seniority)
-	}
-
-	if in.Remote != "" {
-		remote := cake.JobSearchFiltersRemoteItem(in.Remote)
-		if err := remote.Validate(); err != nil {
-			return nil, fmt.Errorf("invalid remote %q: %w", in.Remote, err)
-		}
-		req.Filters.Remote = []cake.JobSearchFiltersRemoteItem{remote}
-	}
-
 	if in.Page > 0 {
 		req.Page = cake.NewOptInt(in.Page)
 	}
 	return &req, nil
-}
-
-func cakeHTTPToMCPResponse(resp *cake.JobSearchResponse) *cakeSearchOutput {
-	out := &cakeSearchOutput{
-		TotalEntries: resp.TotalEntries.Value,
-		TotalPages:   resp.TotalPages.Value,
-		PerPage:      resp.PerPage.Value,
-		CurrentPage:  resp.CurrentPage.Value,
-		Data:         make([]cakeJobSummary, 0, len(resp.Data)),
-	}
-	for _, j := range resp.Data {
-		var pagePath string
-		if page, ok := j.Page.Get(); ok {
-			pagePath = page.Path.Value
-		}
-		out.Data = append(out.Data, cakeJobSummary{
-			Path:        j.Path,
-			URL:         cakeJobURL(pagePath, j.Path),
-			Title:       j.Title.Value,
-			Description: j.Description.Value,
-		})
-	}
-	return out
-}
-
-func cakeHTTPToMCPDetail(detail *cake.JobDetail) *cakeDetailOutput {
-	descText, err := html2text.FromString(detail.Description.Value, html2text.Options{})
-	if err != nil {
-		descText = detail.Description.Value
-	}
-	reqsText, err := html2text.FromString(detail.Requirements.Value, html2text.Options{})
-	if err != nil {
-		reqsText = detail.Requirements.Value
-	}
-	return &cakeDetailOutput{
-		ID:           detail.ID.Value,
-		Path:         detail.Path.Value,
-		URL:          cakeJobURL(detail.PagePath.Value, detail.Path.Value),
-		PagePath:     detail.PagePath.Value,
-		Title:        detail.Title.Value,
-		Description:  descText,
-		Requirements: reqsText,
-	}
 }
 
 func cakeJobURL(pagePath, path string) string {
@@ -214,40 +101,61 @@ func cakeJobURL(pagePath, path string) string {
 	return fmt.Sprintf("https://www.cake.me/companies/%s/jobs/%s", pagePath, path)
 }
 
+func cakeHTTPToMCPResponse(resp *cake.JobSearchResponse) *cakeSearchOutput {
+	return &cakeSearchOutput{
+		TotalEntries: resp.TotalEntries.Value,
+		TotalPages:   resp.TotalPages.Value,
+		PerPage:      resp.PerPage.Value,
+		CurrentPage:  resp.CurrentPage.Value,
+		Data: mapSlice(resp.Data, func(j cake.JobSearchItem) cakeJobSummary {
+			var pagePath string
+			if page, ok := j.Page.Get(); ok {
+				pagePath = page.Path.Value
+			}
+			return cakeJobSummary{
+				Path:        j.Path,
+				URL:         cakeJobURL(pagePath, j.Path),
+				Title:       j.Title.Value,
+				Description: j.Description.Value,
+			}
+		}),
+	}
+}
+
+func cakeHTTPToMCPDetail(detail *cake.JobDetail) *cakeDetailOutput {
+	return &cakeDetailOutput{
+		ID:           detail.ID.Value,
+		Path:         detail.Path.Value,
+		URL:          cakeJobURL(detail.PagePath.Value, detail.Path.Value),
+		PagePath:     detail.PagePath.Value,
+		Title:        detail.Title.Value,
+		Description:  htmlToText(detail.Description.Value),
+		Requirements: htmlToText(detail.Requirements.Value),
+	}
+}
+
+func cakeWrapErr(err error) error {
+	if ue, ok := errors.AsType[*cake.ErrorResponseStatusCode](err); ok {
+		return fmt.Errorf("upstream error: %d", ue.StatusCode)
+	}
+	return err
+}
+
 // RegisterCake registers the Cake.me search and job-detail tools.
 func RegisterCake(s *mcp.Server, c *cake.Client) {
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "cake_search_jobs",
-		Description: "Search jobs on Cake.me (formerly CakeResume), a Taiwan-focused job board.",
-		Annotations: &mcp.ToolAnnotations{Title: "Search Cake.me jobs", ReadOnlyHint: true},
-		InputSchema: cakeSearchInputSchema,
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in *cakeSearchInput) (*mcp.CallToolResult, *cakeSearchOutput, error) {
-		req, err := cakeMCPToHTTPRequest(in)
-		if err != nil {
-			return errorResult(err), nil, nil
-		}
-		res, err := c.SearchJobs(ctx, req)
-		if err != nil {
-			if ue, ok := errors.AsType[*cake.ErrorResponseStatusCode](err); ok {
-				return errorResult(fmt.Errorf("upstream error: %d", ue.StatusCode)), nil, nil
-			}
-			return errorResult(err), nil, nil
-		}
-		return nil, cakeHTTPToMCPResponse(res), nil
-	})
-
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "cake_get_job_detail",
-		Description: "Get the full job description and requirements for a Cake.me job path (path from search results).",
-		Annotations: &mcp.ToolAnnotations{Title: "Get Cake.me job details", ReadOnlyHint: true},
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in *cakeDetailInput) (*mcp.CallToolResult, *cakeDetailOutput, error) {
-		res, err := c.GetJobDetail(ctx, cake.GetJobDetailParams{Path: in.Path})
-		if err != nil {
-			if ue, ok := errors.AsType[*cake.ErrorResponseStatusCode](err); ok {
-				return errorResult(fmt.Errorf("upstream error: %d", ue.StatusCode)), nil, nil
-			}
-			return errorResult(err), nil, nil
-		}
-		return nil, cakeHTTPToMCPDetail(res), nil
-	})
+	addMappedReadTool(s, "cake_search_jobs", "Search Cake.me jobs",
+		"Search jobs on Cake.me (formerly CakeResume), a Taiwan-focused job board.", cakeSearchInputSchema,
+		cakeMCPToHTTPRequest, func(ctx context.Context, req *cake.JobSearchRequest) (*cake.JobSearchResponse, error) {
+			res, err := c.SearchJobs(ctx, req)
+			return res, cakeWrapErr(err)
+		}, cakeHTTPToMCPResponse)
+	addMappedReadTool(s, "cake_get_job_detail", "Get Cake.me job details",
+		"Get the full job description and requirements for a Cake.me job path (path from search results).", nil,
+		func(in *cakeDetailInput) (cake.GetJobDetailParams, error) {
+			return cake.GetJobDetailParams{Path: in.Path}, nil
+		},
+		func(ctx context.Context, p cake.GetJobDetailParams) (*cake.JobDetail, error) {
+			res, err := c.GetJobDetail(ctx, p)
+			return res, cakeWrapErr(err)
+		}, cakeHTTPToMCPDetail)
 }

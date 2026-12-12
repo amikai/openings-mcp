@@ -4,6 +4,8 @@ import (
 	_ "embed"
 	"net/http"
 	"net/http/httptest"
+
+	"github.com/amikai/openings-mcp/internal/provider/mockhttp"
 )
 
 //go:embed testdata/jobs_rsp.json
@@ -16,10 +18,7 @@ var mockJobsRsp []byte
 // quirk in openapi.yaml), so there is no filtered variant to serve. The
 // caller owns the server and must Close it.
 func NewMockServer() *httptest.Server {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/QuantaRecruit/Home/QueryJob", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.Write(mockJobsRsp)
+	return mockhttp.Server(map[string]http.HandlerFunc{
+		"/QuantaRecruit/Home/QueryJob": mockhttp.JSONUTF8(mockJobsRsp),
 	})
-	return httptest.NewServer(mux)
 }

@@ -8,37 +8,25 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const testCountryCode = "TWN"
-
-func TestSearchJobs(t *testing.T) {
+func TestAppleClient(t *testing.T) {
 	srv := NewMockServer()
 	t.Cleanup(srv.Close)
-	client, err := NewJobsClient(srv.URL, srv.Client())
+	c, err := NewJobsClient(srv.URL, srv.Client())
 	require.NoError(t, err)
+	ctx := t.Context()
 
-	response, err := client.SearchJobs(t.Context(), SearchRequest{
-		Keyword:     "software engineer",
-		CountryCode: "twn",
-	})
+	rsp, err := c.SearchJobs(ctx, SearchRequest{Keyword: "software engineer", CountryCode: "twn"})
 	require.NoError(t, err)
-	require.Len(t, response.Res.SearchResults, 11)
-
-	first := response.Res.SearchResults[0]
-	assert.Equal(t, 11, response.Res.TotalRecords)
+	require.Len(t, rsp.Res.SearchResults, 11)
+	first := rsp.Res.SearchResults[0]
+	assert.Equal(t, 11, rsp.Res.TotalRecords)
 	assert.Equal(t, MockJobID, first.PositionId)
 	assert.Equal(t, "SoC Packaging Engineer", first.PostingTitle)
 	assert.Equal(t, "Hardware", first.Team.TeamName)
 	require.Len(t, first.Locations, 1)
 	assert.Equal(t, "Taipei", first.Locations[0].Name)
-}
 
-func TestSearchJobsFiltered(t *testing.T) {
-	srv := NewMockServer()
-	t.Cleanup(srv.Close)
-	client, err := NewJobsClient(srv.URL, srv.Client())
-	require.NoError(t, err)
-
-	response, err := client.SearchJobs(t.Context(), SearchRequest{
+	filtered, err := c.SearchJobs(ctx, SearchRequest{
 		Keyword:     "engineer",
 		CountryCode: "USA",
 		Sort:        SortNewest,
@@ -49,165 +37,103 @@ func TestSearchJobsFiltered(t *testing.T) {
 		Languages:   []string{"en_US"},
 	})
 	require.NoError(t, err)
-	assert.Equal(t, 63, response.Res.TotalRecords)
-	require.Len(t, response.Res.SearchResults, 20)
-	assert.Equal(t, "200666897", response.Res.SearchResults[0].PositionId)
-}
+	assert.Equal(t, 63, filtered.Res.TotalRecords)
+	require.Len(t, filtered.Res.SearchResults, 20)
+	assert.Equal(t, "200666897", filtered.Res.SearchResults[0].PositionId)
 
-func TestSearchAPIRequestFilters(t *testing.T) {
-	request, err := searchAPIRequest(SearchRequest{
-		Keyword:     "go",
-		CountryCode: testCountryCode,
-		HomeOffice:  true,
-	})
+	multi, err := c.SearchJobs(ctx, SearchRequest{Keyword: "distributed engineer", Locations: []string{"TPEI", "NTC9"}})
 	require.NoError(t, err)
-	homeOffice, ok := request.Filters.HomeOffice.Get()
-	require.True(t, ok)
-	assert.True(t, homeOffice)
+	assert.Equal(t, 11, multi.Res.TotalRecords)
 
-	request, err = searchAPIRequest(SearchRequest{Keyword: "go", CountryCode: testCountryCode})
+	teams, err := c.ListTeams(ctx)
 	require.NoError(t, err)
-	_, ok = request.Filters.HomeOffice.Get()
-	assert.False(t, ok, "homeOffice must be omitted unless requested, matching the site")
-	assert.Empty(t, request.Filters.Keywords)
-	assert.Empty(t, request.Filters.Teams)
-	assert.Empty(t, request.Filters.Products)
-	assert.Empty(t, request.Filters.Languages)
-}
+	require.Len(t, teams.Res, 11)
+	assert.Equal(t, "teamsAndSubTeams-MLAI", teams.Res[0].ID)
+	assert.Equal(t, "Machine Learning and AI", teams.Res[0].Type)
+	require.NotEmpty(t, teams.Res[0].Teams)
+	assert.Equal(t, "MLI", teams.Res[0].Teams[0].Code)
+	assert.Equal(t, "MLAI", teams.Res[0].Teams[0].TeamCode)
+	assert.Equal(t, "Machine Learning and AI: Machine Learning Infrastructure", teams.Res[0].Teams[0].DisplayName)
 
-func TestSearchAPIRequestMultipleLocations(t *testing.T) {
-	request, err := searchAPIRequest(SearchRequest{
-		Keyword:     "go",
-		CountryCode: testCountryCode,
-		Locations:   []string{"TPEI", "state953"},
-	})
+	detail, err := c.JobDetail(ctx, MockJobID)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"postLocation-TWN", "postLocation-TPEI", "postLocation-state953"}, request.Filters.Locations,
-		"CountryCode and Locations combine into one OR'd list, preserving location-code case")
-}
+	assert.Equal(t, MockJobID, detail.Res.PositionId)
+	assert.Equal(t, "SoC Packaging Engineer", detail.Res.PostingTitle)
+	assert.Equal(t, "Taiwan", detail.Res.Locations[0].CountryName)
+	assert.NotEmpty(t, detail.Res.Responsibilities.Or(""))
+	_, err = c.JobDetail(ctx, MockNotFoundJobID)
+	assert.ErrorIs(t, err, ErrJobNotFound)
 
-func TestLocationFilterCodePreservesCase(t *testing.T) {
+	req, err := searchAPIRequest(SearchRequest{Keyword: "go", CountryCode: "TWN", HomeOffice: true})
+	require.NoError(t, err)
+	assert.True(t, req.Filters.HomeOffice.Or(false))
+
+	req, err = searchAPIRequest(SearchRequest{Keyword: "go", CountryCode: "TWN", Locations: []string{"TPEI", "state953"}})
+	require.NoError(t, err)
+	assert.False(t, req.Filters.HomeOffice.Set)
+	assert.Empty(t, req.Filters.Keywords)
+	assert.Empty(t, req.Filters.Teams)
+	assert.Empty(t, req.Filters.Products)
+	assert.Empty(t, req.Filters.Languages)
+	assert.Equal(t, []string{"postLocation-TWN", "postLocation-TPEI", "postLocation-state953"}, req.Filters.Locations)
+
 	// Apple location codes are case-sensitive: postLocation-state953 and
 	// postLocation-STATE953 are different filters, and only the correctly
 	// cased one returns live matches. Unlike team, sub-team, and product
 	// codes, location codes must never be uppercased.
-	request, err := searchAPIRequest(SearchRequest{Keyword: "go", Locations: []string{"state953"}})
+	req, err = searchAPIRequest(SearchRequest{Keyword: "go", Locations: []string{"state953"}})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"postLocation-state953"}, request.Filters.Locations)
-}
+	assert.Equal(t, []string{"postLocation-state953"}, req.Filters.Locations)
 
-func TestSearchJobsMultipleLocationsWithoutCountry(t *testing.T) {
-	srv := NewMockServer()
-	t.Cleanup(srv.Close)
-	client, err := NewJobsClient(srv.URL, srv.Client())
+	plain, err := NewJobsClient("https://jobs.apple.com", http.DefaultClient)
 	require.NoError(t, err)
-
-	response, err := client.SearchJobs(t.Context(), SearchRequest{
-		Keyword:   mockMultiLocationKeyword,
-		Locations: []string{"TPEI", "NTC9"},
-	})
-	require.NoError(t, err, "Locations alone, without CountryCode, must reach the search endpoint")
-	assert.Equal(t, 11, response.Res.TotalRecords)
-}
-
-func TestSearchJobsValidation(t *testing.T) {
-	client, err := NewJobsClient("https://jobs.apple.com", http.DefaultClient)
-	require.NoError(t, err)
-
-	tests := []struct {
-		name    string
-		want    string
-		request SearchRequest
+	for _, tc := range []struct {
+		want string
+		req  SearchRequest
 	}{
-		{name: "missing keyword", request: SearchRequest{CountryCode: testCountryCode}, want: "keyword is required"},
-		{name: "missing location", request: SearchRequest{Keyword: "go"}, want: "at least one of country code or locations is required"},
-		{name: "short country", request: SearchRequest{Keyword: "go", CountryCode: "TW"}, want: "three ascii letters"},
-		{name: "non-ascii country", request: SearchRequest{Keyword: "go", CountryCode: "台灣"}, want: "three ascii letters"},
-		{name: "invalid location code", request: SearchRequest{Keyword: "go", Locations: []string{"tpei!"}}, want: "location code must contain only ascii letters and digits"},
-		{name: "negative page", request: SearchRequest{Keyword: "go", CountryCode: testCountryCode, Page: -1}, want: "page must be >= 1"},
-		{name: "invalid sort", request: SearchRequest{Keyword: "go", CountryCode: testCountryCode, Sort: Sort("oldest")}, want: "invalid sort"},
-		{name: "blank keyword filter", request: SearchRequest{Keyword: "go", CountryCode: testCountryCode, Keywords: []string{" "}}, want: "keyword filters must not be blank"},
-		{name: "blank team code", request: SearchRequest{Keyword: "go", CountryCode: testCountryCode, Teams: []TeamFilter{{SubTeamCode: "AF"}}}, want: "team code must not be blank"},
-		{name: "invalid sub-team code", request: SearchRequest{Keyword: "go", CountryCode: testCountryCode, Teams: []TeamFilter{{TeamCode: "SFTWR", SubTeamCode: "A-F"}}}, want: "sub-team code must contain only ascii letters and digits"},
-		{name: "invalid product code", request: SearchRequest{Keyword: "go", CountryCode: testCountryCode, Products: []string{"iPhone 17"}}, want: "product code must contain only ascii letters and digits"},
-		{name: "invalid language code", request: SearchRequest{Keyword: "go", CountryCode: testCountryCode, Languages: []string{"zh-TW"}}, want: "language code must contain only ascii letters and underscores"},
+		{"keyword is required", SearchRequest{CountryCode: "TWN"}},
+		{"at least one of country code or locations is required", SearchRequest{Keyword: "go"}},
+		{"three ascii letters", SearchRequest{Keyword: "go", CountryCode: "TW"}},
+		{"three ascii letters", SearchRequest{Keyword: "go", CountryCode: "台灣"}},
+		{
+			"location code must contain only ascii letters and digits",
+			SearchRequest{Keyword: "go", Locations: []string{"tpei!"}},
+		},
+		{"page must be >= 1", SearchRequest{Keyword: "go", CountryCode: "TWN", Page: -1}},
+		{"invalid sort", SearchRequest{Keyword: "go", CountryCode: "TWN", Sort: Sort("oldest")}},
+		{
+			"keyword filters must not be blank",
+			SearchRequest{Keyword: "go", CountryCode: "TWN", Keywords: []string{" "}},
+		},
+		{
+			"team code must not be blank",
+			SearchRequest{Keyword: "go", CountryCode: "TWN", Teams: []TeamFilter{{SubTeamCode: "AF"}}},
+		},
+		{
+			"sub-team code must contain only ascii letters and digits",
+			SearchRequest{Keyword: "go", CountryCode: "TWN", Teams: []TeamFilter{{TeamCode: "SFTWR", SubTeamCode: "A-F"}}},
+		},
+		{
+			"product code must contain only ascii letters and digits",
+			SearchRequest{Keyword: "go", CountryCode: "TWN", Products: []string{"iPhone 17"}},
+		},
+		{
+			"language code must contain only ascii letters and underscores",
+			SearchRequest{Keyword: "go", CountryCode: "TWN", Languages: []string{"zh-TW"}},
+		},
+	} {
+		_, err := plain.SearchJobs(ctx, tc.req)
+		assert.ErrorContains(t, err, tc.want)
 	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			_, err := client.SearchJobs(t.Context(), test.request)
-			assert.ErrorContains(t, err, test.want)
-		})
-	}
-}
-
-func TestListTeams(t *testing.T) {
-	srv := NewMockServer()
-	t.Cleanup(srv.Close)
-	client, err := NewJobsClient(srv.URL, srv.Client())
-	require.NoError(t, err)
-
-	response, err := client.ListTeams(t.Context())
-	require.NoError(t, err)
-	require.Len(t, response.Res, 11)
-
-	first := response.Res[0]
-	assert.Equal(t, "teamsAndSubTeams-MLAI", first.ID)
-	assert.Equal(t, "Machine Learning and AI", first.Type)
-	require.NotEmpty(t, first.Teams)
-	assert.Equal(t, "MLI", first.Teams[0].Code)
-	assert.Equal(t, "MLAI", first.Teams[0].TeamCode)
-	assert.Equal(t, "Machine Learning and AI: Machine Learning Infrastructure", first.Teams[0].DisplayName)
-}
-
-func TestParseTeamFilter(t *testing.T) {
-	team, err := ParseTeamFilter("HRDWR/CAM")
-	require.NoError(t, err)
-	assert.Equal(t, TeamFilter{TeamCode: "HRDWR", SubTeamCode: "CAM"}, team)
-
-	_, err = ParseTeamFilter("HRDWR")
-	assert.ErrorContains(t, err, "TEAM/SUBTEAM")
-}
-
-func TestJobDetail(t *testing.T) {
-	srv := NewMockServer()
-	t.Cleanup(srv.Close)
-	client, err := NewJobsClient(srv.URL, srv.Client())
-	require.NoError(t, err)
-
-	response, err := client.JobDetail(t.Context(), MockJobID)
-	require.NoError(t, err)
-	assert.Equal(t, MockJobID, response.Res.PositionId)
-	assert.Equal(t, "SoC Packaging Engineer", response.Res.PostingTitle)
-	assert.Equal(t, "Taiwan", response.Res.Locations[0].CountryName)
-	assert.NotEmpty(t, response.Res.Responsibilities.Or(""))
-}
-
-func TestJobDetailNotFound(t *testing.T) {
-	srv := NewMockServer()
-	t.Cleanup(srv.Close)
-	client, err := NewJobsClient(srv.URL, srv.Client())
-	require.NoError(t, err)
-
-	_, err = client.JobDetail(t.Context(), MockNotFoundJobID)
-	require.Error(t, err)
-	assert.ErrorIs(t, err, ErrJobNotFound)
-}
-
-func TestJobDetailRejectsInvalidID(t *testing.T) {
-	client, err := NewJobsClient("https://jobs.apple.com", http.DefaultClient)
-	require.NoError(t, err)
-
-	for _, jobID := range []string{"", "PIPE-200624996", "200624996-3950"} {
-		_, err := client.JobDetail(t.Context(), jobID)
-		require.Error(t, err)
+	for _, id := range []string{"", "PIPE-200624996", "200624996-3950"} {
+		_, err := plain.JobDetail(ctx, id)
 		require.NotErrorIs(t, err, ErrJobNotFound)
 		assert.ErrorContains(t, err, "only digits")
 	}
-}
-
-func TestJobURL(t *testing.T) {
-	assert.Equal(t,
-		"https://jobs.apple.com/en-us/details/200624996/soc-packaging-engineer",
-		JobURL("200624996", "soc-packaging-engineer"),
-	)
+	team, err := ParseTeamFilter("HRDWR/CAM")
+	require.NoError(t, err)
+	assert.Equal(t, TeamFilter{TeamCode: "HRDWR", SubTeamCode: "CAM"}, team)
+	_, err = ParseTeamFilter("HRDWR")
+	assert.ErrorContains(t, err, "TEAM/SUBTEAM")
+	assert.Equal(t, "https://jobs.apple.com/en-us/details/200624996/soc-packaging-engineer", JobURL("200624996", "soc-packaging-engineer"))
 }

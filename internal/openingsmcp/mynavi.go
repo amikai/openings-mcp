@@ -1,51 +1,24 @@
 package openingsmcp
 
 import (
-	"context"
+	"cmp"
 
 	"github.com/amikai/openings-mcp/internal/provider/mynavi"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-var mynaviSearchInputRawSchema = []byte(`{
-	"type": "object",
-	"properties": {
-		"keyword": {
-			"type": "string",
-			"description": "Free-text query: role titles, skills, technologies, or place names. Space-separated terms AND together. The site is Japanese; Japanese terms match best (e.g. 機械学習), though Latin tech terms like Python work too. A literal '/' cannot be searched.",
-			"minLength": 1
-		},
-		"min_salary": {
-			"type": "integer",
-			"description": "Minimum first-year annual salary (初年度年収) in 万円 (10,000 JPY); e.g. 700 = ¥7M/year. Only these fixed steps are accepted.",
-			"enum": [150, 200, 250, 300, 350, 400, 450, 500, 550, 600, 650, 700, 800, 900, 1000, 1100, 1200, 1300, 1400, 1500]
-		},
-		"page": {
-			"type": "integer",
-			"description": "1-based page. Each full page carries 50 results; total in the response counts every match.",
-			"minimum": 1
-		}
-	},
-	"additionalProperties": false
-}`)
-
-// mynaviSearchInputSchema is hand-written JSON kept aligned with the
-// mynavi package's path-token DSL (kw/min/pg); min_salary's enum mirrors
-// mynavi.MinSalaries.
-var mynaviSearchInputSchema = mustSchema(mynaviSearchInputRawSchema)
+var (
+	// mynaviSearchInputRawSchema is hand-written JSON kept aligned with the
+	// mynavi package's path-token DSL (kw/min/pg); min_salary's enum mirrors
+	// mynavi.MinSalaries.
+	mynaviSearchInputRawSchema = []byte(`{"type":"object","properties":{"keyword":{"type":"string","description":"Free-text query: role titles, skills, technologies, or place names. Space-separated terms AND together. The site is Japanese; Japanese terms match best (e.g. 機械学習), though Latin tech terms like Python work too. A literal '/' cannot be searched.","minLength":1},"min_salary":{"type":"integer","description":"Minimum first-year annual salary (初年度年収) in 万円 (10,000 JPY); e.g. 700 = ¥7M/year. Only these fixed steps are accepted.","enum":[150,200,250,300,350,400,450,500,550,600,650,700,800,900,1000,1100,1200,1300,1400,1500]},"page":{"type":"integer","description":"1-based page. Each full page carries 50 results; total in the response counts every match.","minimum":1}},"additionalProperties":false}`)
+	mynaviSearchInputSchema    = mustSchema(mynaviSearchInputRawSchema)
+)
 
 type mynaviSearchInput struct {
 	Keyword   string `json:"keyword,omitempty"`
 	MinSalary int    `json:"min_salary,omitempty"`
 	Page      int    `json:"page,omitempty"`
-}
-
-func mynaviMCPToHTTPRequest(in *mynaviSearchInput) *mynavi.JobsRequest {
-	return &mynavi.JobsRequest{
-		Keywords:  in.Keyword,
-		MinSalary: in.MinSalary,
-		Page:      in.Page,
-	}
 }
 
 type mynaviSearchOutput struct {
@@ -68,36 +41,6 @@ type mynaviJobSummary struct {
 	UpdatedDate      string   `json:"updated_date,omitempty" jsonschema:"YYYY/MM/DD."`
 	EndDate          string   `json:"end_date,omitempty" jsonschema:"Listing end date (掲載終了予定日), YYYY/MM/DD; the posting 404s after this."`
 	URL              string   `json:"url,omitempty" jsonschema:"Public job posting URL."`
-}
-
-func mynaviJobURL(id string) string {
-	if id == "" {
-		return ""
-	}
-	return "https://tenshoku.mynavi.jp/jobinfo-" + id + "/"
-}
-
-func mynaviHTTPToMCPResponse(resp *mynavi.JobsResponse) *mynaviSearchOutput {
-	out := &mynaviSearchOutput{Total: resp.Total, Data: make([]mynaviJobSummary, 0, len(resp.Jobs))}
-	for _, j := range resp.Jobs {
-		out.Data = append(out.Data, mynaviJobSummary{
-			ID:               j.ID,
-			Title:            j.Title,
-			Company:          j.Company,
-			CatchCopy:        j.CatchCopy,
-			EmploymentStatus: j.EmploymentStatus,
-			Conditions:       j.Conditions,
-			Description:      j.Description,
-			Target:           j.Target,
-			Location:         j.Location,
-			Salary:           j.Salary,
-			FirstYearIncome:  j.FirstYearIncome,
-			UpdatedDate:      j.UpdatedDate,
-			EndDate:          j.EndDate,
-			URL:              mynaviJobURL(j.ID),
-		})
-	}
-	return out
 }
 
 type mynaviDetailInput struct {
@@ -131,10 +74,49 @@ type mynaviDetailOutput struct {
 	JobBenefits            string           `json:"job_benefits,omitempty"`
 }
 
+func mynaviMCPToHTTPRequest(in *mynaviSearchInput) *mynavi.JobsRequest {
+	return &mynavi.JobsRequest{
+		Keywords:  in.Keyword,
+		MinSalary: in.MinSalary,
+		Page:      in.Page,
+	}
+}
+
+func mynaviJobURL(id string) string {
+	if id == "" {
+		return ""
+	}
+	return "https://tenshoku.mynavi.jp/jobinfo-" + id + "/"
+}
+
+func mynaviHTTPToMCPResponse(resp *mynavi.JobsResponse) *mynaviSearchOutput {
+	return &mynaviSearchOutput{
+		Total: resp.Total,
+		Data: mapSlice(resp.Jobs, func(j mynavi.Job) mynaviJobSummary {
+			return mynaviJobSummary{
+				ID:               j.ID,
+				Title:            j.Title,
+				Company:          j.Company,
+				CatchCopy:        j.CatchCopy,
+				EmploymentStatus: j.EmploymentStatus,
+				Conditions:       j.Conditions,
+				Description:      j.Description,
+				Target:           j.Target,
+				Location:         j.Location,
+				Salary:           j.Salary,
+				FirstYearIncome:  j.FirstYearIncome,
+				UpdatedDate:      j.UpdatedDate,
+				EndDate:          j.EndDate,
+				URL:              mynaviJobURL(j.ID),
+			}
+		}),
+	}
+}
+
 func mynaviHTTPToMCPDetail(detail *mynavi.JobDetailResponse) *mynaviDetailOutput {
-	out := &mynaviDetailOutput{
+	return &mynaviDetailOutput{
 		ID:                     detail.ID,
-		URL:                    detail.URL,
+		URL:                    cmp.Or(detail.URL, mynaviJobURL(detail.ID)),
 		Title:                  detail.Title,
 		Company:                detail.Company,
 		CompanyURL:             detail.CompanyURL,
@@ -151,40 +133,20 @@ func mynaviHTTPToMCPDetail(detail *mynavi.JobDetailResponse) *mynaviDetailOutput
 		ExperienceRequirements: detail.ExperienceRequirements,
 		WorkHours:              detail.WorkHours,
 		JobBenefits:            detail.JobBenefits,
+		Locations: mapNonEmptySlice(detail.Locations, func(loc mynavi.Location) mynaviLocation {
+			return mynaviLocation{Region: loc.Region, Locality: loc.Locality}
+		}),
 	}
-	if out.URL == "" {
-		out.URL = mynaviJobURL(detail.ID)
-	}
-	for _, loc := range detail.Locations {
-		out.Locations = append(out.Locations, mynaviLocation{Region: loc.Region, Locality: loc.Locality})
-	}
-	return out
 }
 
 // RegisterMynavi registers the Mynavi Tenshoku search and job-detail tools.
 func RegisterMynavi(s *mcp.Server, c *mynavi.Client) {
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "mynavi_search_jobs",
-		Description: "Search jobs on マイナビ転職 (Mynavi Tenshoku), a major Japanese job board for mid-career hires. Listings are in Japanese.",
-		Annotations: &mcp.ToolAnnotations{Title: "Search Mynavi Tenshoku jobs", ReadOnlyHint: true},
-		InputSchema: mynaviSearchInputSchema,
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in *mynaviSearchInput) (*mcp.CallToolResult, *mynaviSearchOutput, error) {
-		res, err := c.Jobs(ctx, mynaviMCPToHTTPRequest(in))
-		if err != nil {
-			return errorResult(err), nil, nil
-		}
-		return nil, mynaviHTTPToMCPResponse(res), nil
-	})
-
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "mynavi_get_job_detail",
-		Description: "Get the full posting by Mynavi job ID (id from mynavi_search_jobs results): complete description, salary range, prefectures, requirements, work hours, and benefits.",
-		Annotations: &mcp.ToolAnnotations{Title: "Get Mynavi Tenshoku job details", ReadOnlyHint: true},
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in *mynaviDetailInput) (*mcp.CallToolResult, *mynaviDetailOutput, error) {
-		res, err := c.JobDetail(ctx, in.JobID)
-		if err != nil {
-			return errorResult(err), nil, nil
-		}
-		return nil, mynaviHTTPToMCPDetail(res), nil
-	})
+	addMappedReadTool(s, "mynavi_search_jobs", "Search Mynavi Tenshoku jobs",
+		"Search jobs on マイナビ転職 (Mynavi Tenshoku), a major Japanese job board for mid-career hires. Listings are in Japanese.",
+		mynaviSearchInputSchema,
+		func(in *mynaviSearchInput) (*mynavi.JobsRequest, error) { return mynaviMCPToHTTPRequest(in), nil },
+		c.Jobs, mynaviHTTPToMCPResponse)
+	addMappedReadTool(s, "mynavi_get_job_detail", "Get Mynavi Tenshoku job details",
+		"Get the full posting by Mynavi job ID (id from mynavi_search_jobs results): complete description, salary range, prefectures, requirements, work hours, and benefits.",
+		nil, func(in *mynaviDetailInput) (string, error) { return in.JobID, nil }, c.JobDetail, mynaviHTTPToMCPDetail)
 }

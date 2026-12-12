@@ -1,11 +1,8 @@
 package ats
 
 import (
-	"net/http"
-	"net/url"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -15,226 +12,70 @@ import (
 
 const remoteLocation = "remote"
 
-func testRecruiteeAdapter(t *testing.T) (*RecruiteeAdapter, string) {
-	t.Helper()
+func TestRecruiteeContract(t *testing.T) {
 	srv := recruitee.NewMockServer()
 	t.Cleanup(srv.Close)
-	a := NewRecruiteeAdapter(&http.Client{Timeout: 5 * time.Second}, nil)
+	a := NewRecruiteeAdapter(testHTTP, nil)
 	a.baseURL = func(string) string { return srv.URL }
-	return a, srv.URL
-}
 
-func TestRecruiteeRoster(t *testing.T) {
-	a, _ := testRecruiteeAdapter(t)
-	assert.Len(t, a.Roster(), len(recruitee.Companies))
-}
-
-func TestRecruiteeParseCareersURL(t *testing.T) {
-	a, _ := testRecruiteeAdapter(t)
-
-	tests := []struct {
-		name     string
-		rawURL   string
-		wantSlug string
-		wantOK   bool
-	}{
-		{name: "curated", rawURL: "https://bunq.recruitee.com/o/role-1", wantSlug: "bunq", wantOK: true},
-		{
-			name:     "unlisted",
-			rawURL:   "https://" + recruitee.MockNonRosterSlug + ".recruitee.com/o/job",
-			wantSlug: recruitee.MockNonRosterSlug,
-			wantOK:   true,
+	runAdapterContract(t, adapterContract{
+		name: "recruitee", adapter: a, rosterLen: len(recruitee.Companies),
+		parseURLs: []urlCase{
+			{"https://bunq.recruitee.com/o/role-1", "bunq"},
+			{"https://" + recruitee.MockNonRosterSlug + ".recruitee.com/o/job", recruitee.MockNonRosterSlug},
+			{"https://www.recruitee.com", ""}, {"https://api.recruitee.com", ""}, {"https://careers.google.com/jobs", ""},
 		},
-		{name: "reserved host", rawURL: "https://www.recruitee.com", wantOK: false},
-		{name: "api host", rawURL: "https://api.recruitee.com", wantOK: false},
-		{name: "unrelated", rawURL: "https://careers.google.com/jobs", wantOK: false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			u, err := url.Parse(tt.rawURL)
-			require.NoError(t, err)
-			slug, ok := a.ParseCareersURL(u)
-			assert.Equal(t, tt.wantOK, ok)
-			assert.Equal(t, tt.wantSlug, slug)
-		})
-	}
-}
-
-func TestRecruiteeSearchAll(t *testing.T) {
-	a, _ := testRecruiteeAdapter(t)
-	res, err := a.Search(t.Context(), recruitee.MockSlug, SearchParams{})
-	require.NoError(t, err)
-	// bunq mock has 58 offers (let's check total returned in Search page 1 which is limited to pageSize=20)
-	assert.Greater(t, res.TotalCount, 0)
-	assert.Len(t, res.Jobs, min(pageSize, res.TotalCount))
-	for _, j := range res.Jobs {
-		assert.NotEmpty(t, j.JobID)
-		assert.NotEmpty(t, j.Title)
-		assert.NotEmpty(t, j.Location)
-		assert.NotEmpty(t, j.PostedAt)
-		assert.NotEmpty(t, j.URL)
-	}
-}
-
-func TestRecruiteeSearchQueryLocationAndFilters(t *testing.T) {
-	a, _ := testRecruiteeAdapter(t)
-
-	queried, err := a.Search(t.Context(), recruitee.MockSlug, SearchParams{Query: "Fraud Ops Expert"})
-	require.NoError(t, err)
-	assert.NotEmpty(t, queried.Jobs)
-	assert.Equal(t, "Fraud Ops Expert", queried.Jobs[0].Title)
-
-	located, err := a.Search(t.Context(), recruitee.MockSlug, SearchParams{Location: "Amsterdam"})
-	require.NoError(t, err)
-	for _, j := range located.Jobs {
-		assert.Contains(t, j.Location, "Amsterdam")
-	}
-
-	filtered, err := a.Search(t.Context(), recruitee.MockSlug, SearchParams{
-		Filters: FilterSet{"city": {"Sofia"}},
+		slug: recruitee.MockSlug, searchTotal: -1, searchCheckAll: true, searchCheckDate: true,
+		query: "Fraud Ops Expert", queryFirstTitle: "Fraud Ops Expert", location: "Amsterdam",
+		filterContains: map[string][]string{"city": {"Amsterdam"}, "country": {"Netherlands"}, "department": {"Support & Operations"}},
+		detailID:       "2675345", detail: &JobDetail{
+			Title:    "Fraud Ops Expert",
+			Company:  "bunq",
+			Location: "Sofia, Bulgaria; Amsterdam, Netherlands; İstanbul, Türkiye",
+			PostedAt: "2026-07-13",
+		},
+		detailNoHTML: true, detailNotFoundID: "no-such-id", detailNotFound: "pass a job_id exactly as returned",
 	})
-	require.NoError(t, err)
-	assert.NotEmpty(t, filtered.Jobs)
-}
 
-func TestRecruiteeSearchSecondaryLocationFilters(t *testing.T) {
-	a, _ := testRecruiteeAdapter(t)
+	r1, r2 := mustSearch(t, a, recruitee.MockSlug, SearchParams{}), mustSearch(t, a, recruitee.MockSlug, SearchParams{})
+	assert.Equal(t, jobIDs(r1.Jobs), jobIDs(r2.Jobs))
+	assert.True(t, strings.HasPrefix(r1.Jobs[0].PostedAt, "20"))
 
-	tests := []struct {
-		name  string
-		key   string
-		value string
-	}{
-		{name: "secondary city", key: "city", value: "Amsterdam"},
-		{name: "secondary country", key: "country", value: "Netherlands"},
+	assert.NotEmpty(t, mustSearch(t, a, recruitee.MockSlug, SearchParams{Filters: FilterSet{"city": {"Sofia"}}}).Jobs)
+	for _, tc := range []struct {
+		key string
+		val string
+	}{{"city", "Amsterdam"}, {"country", "Netherlands"}} {
+		assert.Contains(t, jobIDs(allSearchJobs(t, a, recruitee.MockSlug, SearchParams{Filters: FilterSet{tc.key: {tc.val}}})), "2675345")
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assertSearchContainsJobID(
-				t,
-				a,
-				SearchParams{Filters: FilterSet{tt.key: {tt.value}}},
-				"2675345",
-			)
-		})
-	}
-}
 
-func TestRecruiteeUnknownLocationIsNotRemote(t *testing.T) {
-	srv := recruitee.NewNullMockServer()
-	t.Cleanup(srv.Close)
-	a := NewRecruiteeAdapter(&http.Client{Timeout: 5 * time.Second}, nil)
-	a.baseURL = func(string) string { return srv.URL }
-
-	remote, err := a.Search(t.Context(), "minimal", SearchParams{Location: remoteLocation})
+	jobs, _, err := a.dump(t.Context(), recruitee.MockSlug)
 	require.NoError(t, err)
-	assert.Zero(t, remote.TotalCount)
-	assert.Empty(t, remote.Jobs)
-
-	all, err := a.Search(t.Context(), "minimal", SearchParams{})
-	require.NoError(t, err)
-	require.Len(t, all.Jobs, 1)
-	assert.Empty(t, all.Jobs[0].Location)
-}
-
-func TestRecruiteeDepartmentMapsToOrganizationUnit(t *testing.T) {
-	a, _ := testRecruiteeAdapter(t)
-	jobs, err := a.dump(t.Context(), recruitee.MockSlug)
-	require.NoError(t, err)
-
-	for _, job := range jobs {
-		if job.summary.JobID == "2675345" {
-			assert.Equal(t, "Support & Operations", job.orgUnit)
-			return
+	for _, j := range jobs {
+		if j.summary.JobID == "2675345" {
+			assert.Equal(t, "Support & Operations", j.orgUnit)
 		}
 	}
-	t.Fatal("fixture job 2675345 not found")
-}
-
-func TestRecruiteeSearchRejectsUnknownFilter(t *testing.T) {
-	a, _ := testRecruiteeAdapter(t)
-	_, err := a.Search(t.Context(), recruitee.MockSlug, SearchParams{
-		Filters: FilterSet{"unsupported-recruitee-filter": {"unused"}},
-	})
-	require.ErrorContains(t, err, "unknown filter key")
-	assert.ErrorContains(t, err, "city, country, department, employmentType, experience")
-}
-
-func TestRecruiteeFilters(t *testing.T) {
-	a, _ := testRecruiteeAdapter(t)
-	filters, err := a.Filters(t.Context(), recruitee.MockSlug)
-	require.NoError(t, err)
-	assert.Contains(t, filters["city"], "Amsterdam")
-	assert.Contains(t, filters["country"], "Netherlands")
-	assert.Contains(t, filters["department"], "Support & Operations")
-}
-
-func TestRecruiteeDetail(t *testing.T) {
-	a, _ := testRecruiteeAdapter(t)
-	detail, err := a.Detail(
-		t.Context(),
+	assertSearchErr(
+		t,
+		a,
 		recruitee.MockSlug,
-		"2675345",
+		SearchParams{Filters: FilterSet{"unsupported-recruitee-filter": {"unused"}}},
+		"city, country, department, employmentType, experience",
 	)
-	require.NoError(t, err)
-	assert.Equal(t, "Fraud Ops Expert", detail.Title)
-	assert.Equal(t, "bunq", detail.Company)
-	assert.Equal(t, "Sofia, Bulgaria; Amsterdam, Netherlands; İstanbul, Türkiye", detail.Location)
-	assert.Equal(t, "2026-07-13", detail.PostedAt)
-	assert.NotEmpty(t, detail.Description)
-	assert.NotContains(t, detail.Description, "<p>")
-}
 
-func TestRecruiteeDetailNotFound(t *testing.T) {
-	a, _ := testRecruiteeAdapter(t)
-	_, err := a.Detail(t.Context(), recruitee.MockSlug, "no-such-id")
-	assert.ErrorContains(t, err, "pass a job_id exactly as returned")
-}
-
-func TestRecruiteeUnknownHostUpstream(t *testing.T) {
-	a, baseURL := testRecruiteeAdapter(t)
 	a.baseURL = func(slug string) string {
 		if slug == "missing" {
-			return baseURL + "/missing"
+			return srv.URL + "/missing"
 		}
-		return baseURL
+		return srv.URL
 	}
-	_, err := a.Search(t.Context(), "missing", SearchParams{})
-	assert.ErrorContains(t, err, "not found upstream")
-}
+	assertSearchErr(t, a, "missing", SearchParams{}, "not found upstream")
 
-func TestRecruiteeSearchIsDeterministic(t *testing.T) {
-	a, _ := testRecruiteeAdapter(t)
-	first, err := a.Search(t.Context(), recruitee.MockSlug, SearchParams{})
-	require.NoError(t, err)
-	second, err := a.Search(t.Context(), recruitee.MockSlug, SearchParams{})
-	require.NoError(t, err)
-	require.Len(t, second.Jobs, len(first.Jobs))
-	for i := range first.Jobs {
-		assert.Equal(t, first.Jobs[i].JobID, second.Jobs[i].JobID)
-	}
-	assert.True(t, strings.HasPrefix(first.Jobs[0].PostedAt, "20"))
-}
-
-func assertSearchContainsJobID(
-	t *testing.T,
-	a *RecruiteeAdapter,
-	params SearchParams,
-	jobID string,
-) {
-	t.Helper()
-	for page := 1; ; page++ {
-		params.Page = page
-		result, err := a.Search(t.Context(), recruitee.MockSlug, params)
-		require.NoError(t, err)
-		for _, job := range result.Jobs {
-			if job.JobID == jobID {
-				return
-			}
-		}
-		if page >= result.TotalPages {
-			assert.Failf(t, "job not found", "job %s missing from filtered results", jobID)
-			return
-		}
-	}
+	nullSrv := recruitee.NewNullMockServer()
+	t.Cleanup(nullSrv.Close)
+	aNull := NewRecruiteeAdapter(testHTTP, nil)
+	aNull.baseURL = func(string) string { return nullSrv.URL }
+	assert.Zero(t, mustSearch(t, aNull, "minimal", SearchParams{Location: remoteLocation}).TotalCount)
+	assert.Empty(t, mustSearch(t, aNull, "minimal", SearchParams{}).Jobs[0].Location)
 }

@@ -14,19 +14,22 @@ import (
 	"strings"
 
 	"github.com/PuerkitoBio/goquery"
+	"github.com/amikai/openings-mcp/internal/provider/httpx"
 )
 
-// ErrJobNotFound indicates the requested job ID returned HTTP 410 or a
-// body without JobPosting JSON-LD (expired IDs fall back to the listing).
-var ErrJobNotFound = errors.New("icims: job not found")
+var (
+	// ErrJobNotFound indicates the requested job ID returned HTTP 410 or a
+	// body without JobPosting JSON-LD (expired IDs fall back to the listing).
+	ErrJobNotFound = errors.New("icims: job not found")
+	// ErrCompanyNotFound indicates the career-portal host does not exist
+	// (HTTP 404 on /jobs/search).
+	ErrCompanyNotFound = errors.New("icims: company not found")
 
-// ErrCompanyNotFound indicates the career-portal host does not exist
-// (HTTP 404 on /jobs/search).
-var ErrCompanyNotFound = errors.New("icims: company not found")
-
-const (
-	searchPath = "/jobs/search"
-	userAgent  = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+	icimsHeaders = map[string]string{
+		"User-Agent":      httpx.BrowserUA,
+		"Accept":          "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+		"Accept-Language": "en-US,en;q=0.9",
+	}
 )
 
 // Client talks to one iCIMS career-portal origin.
@@ -114,18 +117,14 @@ type JobDetailResponse struct {
 // in a single query. Location input that resolves to nothing never falls
 // back to an unfiltered result set.
 func (c *Client) Search(ctx context.Context, req *SearchRequest) (*SearchResponse, error) {
-	if req == nil {
-		req = &SearchRequest{}
+	var r SearchRequest
+	if req != nil {
+		r = *req // shallow copy so resolution never mutates the caller's request
 	}
-	r := *req // shallow copy so resolution never mutates the caller's request
-	r.Keyword = strings.TrimSpace(r.Keyword)
-	r.Locations = normalizeLocationValues(r.Locations)
-	r.Page = max(r.Page, 0)
-
-	if freeText := slices.IndexFunc(r.Locations, func(l string) bool { return !LooksLikeLocationValue(l) }); freeText >= 0 {
+	r.Keyword, r.Locations, r.Page = strings.TrimSpace(r.Keyword), dedupTrim(r.Locations), max(r.Page, 0)
+	if slices.ContainsFunc(r.Locations, func(l string) bool { return !LooksLikeLocationValue(l) }) {
 		probeReq := r
-		probeReq.Locations = nil
-		probeReq.Page = 0
+		probeReq.Locations, probeReq.Page = nil, 0
 		probe, err := c.doSearch(ctx, &probeReq)
 		if err != nil {
 			return nil, err
@@ -134,36 +133,24 @@ func (c *Client) Search(ctx context.Context, req *SearchRequest) (*SearchRespons
 		for _, l := range r.Locations {
 			if LooksLikeLocationValue(l) {
 				resolved = append(resolved, l)
-				continue
+			} else {
+				resolved = append(resolved, MatchLocationOptions(probe.Locations, l)...)
 			}
-			resolved = append(resolved, MatchLocationOptions(probe.Locations, l)...)
 		}
-		resolved = normalizeLocationValues(resolved)
-		if len(resolved) == 0 {
-			probe.Jobs = nil
-			probe.TotalPages = 1
-			probe.PageSize = 0
+		if r.Locations = dedupTrim(resolved); len(r.Locations) == 0 {
+			probe.Jobs, probe.TotalPages, probe.PageSize = nil, 1, 0
 			return probe, nil
 		}
-		r.Locations = resolved
 	}
-
 	return c.doSearch(ctx, &r)
 }
 
-func normalizeLocationValues(locations []string) []string {
-	out := make([]string, 0, len(locations))
-	seen := make(map[string]struct{}, len(locations))
-	for _, loc := range locations {
-		loc = strings.TrimSpace(loc)
-		if loc == "" {
-			continue
+func dedupTrim(in []string) []string {
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if s = strings.TrimSpace(s); s != "" && !slices.Contains(out, s) {
+			out = append(out, s)
 		}
-		if _, duplicate := seen[loc]; duplicate {
-			continue
-		}
-		seen[loc] = struct{}{}
-		out = append(out, loc)
 	}
 	return out
 }
@@ -172,39 +159,32 @@ func normalizeLocationValues(locations []string) []string {
 // position-type values must already be encoded option values — free text is
 // resolved in Search.
 func (c *Client) doSearch(ctx context.Context, req *SearchRequest) (*SearchResponse, error) {
-	u, err := url.Parse(c.baseURL + searchPath)
+	u, err := url.Parse(c.baseURL + "/jobs/search")
 	if err != nil {
 		return nil, fmt.Errorf("parse base url %q: %w", c.baseURL, err)
 	}
-	q := u.Query()
-	q.Set("ss", "1")
-	q.Set("in_iframe", "1")
-	q.Set("pr", strconv.Itoa(max(req.Page, 0)))
+	q := url.Values{
+		"ss":        {"1"},
+		"in_iframe": {"1"},
+		"pr":        {strconv.Itoa(max(req.Page, 0))},
+	}
 	if req.Keyword != "" {
 		q.Set("searchKeyword", req.Keyword)
 	}
-	for _, v := range req.Locations {
-		q.Add("searchLocation", v)
-	}
-	for _, v := range req.Categories {
-		q.Add("searchCategory", v)
-	}
-	for _, v := range req.PositionTypes {
-		q.Add("searchPositionType", v)
+	for k, vs := range map[string][]string{
+		"searchLocation":     req.Locations,
+		"searchCategory":     req.Categories,
+		"searchPositionType": req.PositionTypes,
+	} {
+		for _, v := range vs {
+			q.Add(k, v)
+		}
 	}
 	u.RawQuery = q.Encode()
-
-	doc, status, err := c.getHTML(ctx, u.String())
+	doc, err := c.getHTML(ctx, u.String(), ErrCompanyNotFound, http.StatusNotFound)
 	if err != nil {
 		return nil, fmt.Errorf("search jobs: %w", err)
 	}
-	if status == http.StatusNotFound {
-		return nil, fmt.Errorf("search jobs: %w", ErrCompanyNotFound)
-	}
-	if status != http.StatusOK {
-		return nil, fmt.Errorf("search jobs: HTTP %d", status)
-	}
-
 	res, err := parseSearchHTML(doc)
 	if err != nil {
 		return nil, fmt.Errorf("search jobs: %w", err)
@@ -215,42 +195,29 @@ func (c *Client) doSearch(ctx context.Context, req *SearchRequest) (*SearchRespo
 // JobDetail expects a [Job.ID] returned by [Client.Search]. The path slug is
 // cosmetic (see openapi.yaml); this always uses "job" as the slug segment.
 func (c *Client) JobDetail(ctx context.Context, id string) (*JobDetailResponse, error) {
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return nil, fmt.Errorf("icims: empty job id")
+	if id = strings.TrimSpace(id); id == "" {
+		return nil, errors.New("icims: empty job id")
 	}
 	if _, err := strconv.Atoi(id); err != nil {
 		return nil, fmt.Errorf("icims: job id %q must be numeric", id)
 	}
-
 	u, err := url.Parse(c.baseURL)
 	if err != nil {
 		return nil, fmt.Errorf("parse base url %q: %w", c.baseURL, err)
 	}
 	u = u.JoinPath("jobs", id, "job", "job")
-	q := u.Query()
-	q.Set("in_iframe", "1")
-	u.RawQuery = q.Encode()
-
-	doc, status, err := c.getHTML(ctx, u.String())
+	u.RawQuery = "in_iframe=1"
+	doc, err := c.getHTML(ctx, u.String(), ErrJobNotFound, http.StatusGone, http.StatusNotFound)
 	if err != nil {
 		return nil, fmt.Errorf("job detail %q: %w", id, err)
 	}
-	if status == http.StatusGone || status == http.StatusNotFound {
+	if detail, ok := parseJobDetailHTML(doc, id); ok {
+		return detail, nil
+	}
+	if isSearchLikeDetailBody(doc) {
 		return nil, fmt.Errorf("job detail %q: %w", id, ErrJobNotFound)
 	}
-	if status != http.StatusOK {
-		return nil, fmt.Errorf("job detail %q: HTTP %d", id, status)
-	}
-
-	detail, ok := parseJobDetailHTML(doc, id)
-	if !ok {
-		if isSearchLikeDetailBody(doc) {
-			return nil, fmt.Errorf("job detail %q: %w", id, ErrJobNotFound)
-		}
-		return nil, fmt.Errorf("job detail %q: unrecognized detail page", id)
-	}
-	return detail, nil
+	return nil, fmt.Errorf("job detail %q: unrecognized detail page", id)
 }
 
 // JobURL builds the public (non-iframe) posting URL for id.
@@ -258,25 +225,14 @@ func JobURL(host, id string) string {
 	return fmt.Sprintf("https://%s/jobs/%s/job/job", host, id)
 }
 
-func (c *Client) getHTML(ctx context.Context, rawURL string) (*goquery.Document, int, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return nil, 0, err
+func (c *Client) getHTML(ctx context.Context, rawURL string, notFoundErr error, notFoundCodes ...int) (*goquery.Document, error) {
+	doc, err := httpx.GetHTML(ctx, c.httpClient, rawURL, icimsHeaders)
+	var se *httpx.StatusError
+	if errors.As(err, &se) {
+		if slices.Contains(notFoundCodes, se.Code) {
+			return nil, notFoundErr
+		}
+		return nil, fmt.Errorf("HTTP %d", se.Code)
 	}
-	req.Header.Set("User-Agent", userAgent)
-	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer resp.Body.Close()
-
-	// Parse body for both success and the statuses we inspect (404/410).
-	doc, err := goquery.NewDocumentFromReader(resp.Body)
-	if err != nil {
-		return nil, resp.StatusCode, fmt.Errorf("parse html: %w", err)
-	}
-	return doc, resp.StatusCode, nil
+	return doc, err
 }

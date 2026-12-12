@@ -3,10 +3,10 @@ package openingsmcp
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/amikai/openings-mcp/internal/provider/flowxtra"
-	"github.com/jaytaylor/html2text"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -15,37 +15,7 @@ import (
 // results economical.
 const flowxtraPageSize = 20
 
-var flowxtraSearchInputRawSchema = []byte(`{
-	"type": "object",
-	"properties": {
-		"query": {
-			"type": "string",
-			"description": "Free-text job-title search."
-		},
-		"location": {
-			"type": "string",
-			"description": "Location search matching company city, state, or country, e.g. 'Spain' or 'Barcelona'."
-		},
-		"workplace": {
-			"type": "string",
-			"description": "Exact workplace filter.",
-			"enum": ["On-site", "Hybrid", "Remote"]
-		},
-		"company": {
-			"type": "string",
-			"description": "Company-name search."
-		},
-		"page": {
-			"type": "integer",
-			"description": "1-based page number; 20 results per page.",
-			"minimum": 1,
-			"default": 1
-		}
-	},
-	"additionalProperties": false
-}`)
-
-var flowxtraSearchInputSchema = mustSchema(flowxtraSearchInputRawSchema)
+var flowxtraSearchInputSchema = mustSchema([]byte(`{"type":"object","properties":{"query":{"type":"string","description":"Free-text job-title search."},"location":{"type":"string","description":"Location search matching company city, state, or country, e.g. 'Spain' or 'Barcelona'."},"workplace":{"type":"string","description":"Exact workplace filter.","enum":["On-site","Hybrid","Remote"]},"company":{"type":"string","description":"Company-name search."},"page":{"type":"integer","description":"1-based page number; 20 results per page.","minimum":1,"default":1}},"additionalProperties":false}`))
 
 type flowxtraSearchInput struct {
 	Query     string `json:"query,omitempty"`
@@ -90,21 +60,14 @@ type flowxtraDetailOutput struct {
 	ApplyURL        string   `json:"apply_url" jsonschema:"The company's own career-page apply URL."`
 }
 
-// flowxtraLocation joins the non-empty location parts.
 func flowxtraLocation(parts ...string) string {
-	cleaned := make([]string, 0, len(parts))
-	for _, part := range parts {
-		if part != "" {
-			cleaned = append(cleaned, part)
-		}
-	}
-	return strings.Join(cleaned, ", ")
+	return strings.Join(slices.DeleteFunc(parts, func(s string) bool { return s == "" }), ", ")
 }
 
 // flowxtraSalary renders the salary fields as one line, e.g.
 // "EUR 21000/year" or "USD 100000-300000/year"; empty when unset.
 func flowxtraSalary(currency string, minSalary, maxSalary, salary flowxtra.NilFloat64, rate string) string {
-	amount := ""
+	var amount string
 	switch {
 	case !salary.Null:
 		amount = fmt.Sprintf("%g", salary.Value)
@@ -117,133 +80,96 @@ func flowxtraSalary(currency string, minSalary, maxSalary, salary flowxtra.NilFl
 	default:
 		return ""
 	}
-	out := currency + " " + amount
 	if rate != "" {
-		out += "/" + rate
+		rate = "/" + rate
 	}
-	return out
+	return currency + " " + amount + rate
 }
 
-func flowxtraMCPToHTTPRequest(in *flowxtraSearchInput) (flowxtra.ListJobsParams, error) {
-	params := flowxtra.ListJobsParams{
-		PerPage: flowxtra.NewOptInt(flowxtraPageSize),
+func flowxtraOpt[T comparable, O any](val T, mk func(T) O) (o O) {
+	var zero T
+	if val != zero {
+		o = mk(val)
 	}
-	if in.Query != "" {
-		params.SearchKey = flowxtra.NewOptString(in.Query)
-	}
-	if in.Location != "" {
-		params.Location = flowxtra.NewOptString(in.Location)
-	}
-	if in.Workplace != "" {
-		wp := flowxtra.ListJobsWorkplace(in.Workplace)
-		// The schema already enum-guards workplace; this guards direct
-		// callers and clients that skip schema validation.
-		if err := wp.Validate(); err != nil {
-			return params, fmt.Errorf("invalid workplace %q: %w", in.Workplace, err)
-		}
-		params.Workplace = flowxtra.NewOptListJobsWorkplace(wp)
-	}
-	if in.Company != "" {
-		params.CompanyName = flowxtra.NewOptString(in.Company)
-	}
-	if in.Page > 0 {
-		params.Page = flowxtra.NewOptInt(in.Page)
-	}
-	return params, nil
-}
-
-func flowxtraHTTPToMCPResponse(res *flowxtra.JobListEnvelope) *flowxtraSearchOutput {
-	out := &flowxtraSearchOutput{
-		Total:    res.Data.Total,
-		Page:     res.Data.CurrentPage,
-		LastPage: res.Data.LastPage,
-		Data:     make([]flowxtraJobSummary, 0, len(res.Data.Data)),
-	}
-	for _, j := range res.Data.Data {
-		out.Data = append(out.Data, flowxtraJobSummary{
-			Title:     j.Title,
-			Company:   j.NameCompany,
-			Location:  flowxtraLocation(j.CityCompany, j.StateCompany, j.CountryCompany),
-			Workplace: j.Workplace,
-			Salary:    flowxtraSalary(j.Currency, j.MinSalary, j.MaxSalary, j.Salary, j.RateSalary),
-			PostedAt:  j.DateShare.Format("2006-01-02"),
-			JobID:     j.HasID,
-			URL:       j.UrlJobApplay,
-		})
-	}
-	return out
-}
-
-func flowxtraHTTPToMCPDetail(job flowxtra.JobDetail) *flowxtraDetailOutput {
-	descText, err := html2text.FromString(job.Description, html2text.Options{})
-	if err != nil {
-		descText = job.Description
-	}
-
-	state, country := "", ""
-	if office, ok := job.CompanyOffice.Get(); ok {
-		if v, ok := office.State.Get(); ok {
-			state = v.Name
-		}
-		if v, ok := office.Country.Get(); ok {
-			country = v.Name
-		}
-	}
-
-	employmentTypes := make([]string, 0, len(job.JobTypeJob))
-	for _, et := range job.JobTypeJob {
-		employmentTypes = append(employmentTypes, et.Name)
-	}
-
-	return &flowxtraDetailOutput{
-		Title:           job.Title,
-		Company:         job.Company.Name,
-		CompanyWebsite:  job.Company.Website.Or(""),
-		Location:        flowxtraLocation(state, country),
-		Workplace:       job.Workplace,
-		Seniority:       job.Seniority.Or(""),
-		EmploymentTypes: employmentTypes,
-		Salary:          flowxtraSalary(job.Currency, job.MinSalary, job.MaxSalary, job.Salary, job.RateSalary),
-		Description:     descText,
-		ApplyURL:        job.UrlJobApplay,
-	}
+	return
 }
 
 // RegisterFlowxtra registers the Flowxtra search and job-detail tools.
 func RegisterFlowxtra(s *mcp.Server, c *flowxtra.Client) {
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "flowxtra_search_jobs",
-		Description: "Search live jobs across every company hosted on the Flowxtra ATS platform (board-wide, all narrowing server-side).",
-		Annotations: &mcp.ToolAnnotations{Title: "Search Flowxtra jobs", ReadOnlyHint: true},
-		InputSchema: flowxtraSearchInputSchema,
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in *flowxtraSearchInput) (*mcp.CallToolResult, *flowxtraSearchOutput, error) {
-		params, err := flowxtraMCPToHTTPRequest(in)
-		if err != nil {
-			return errorResult(err), nil, nil
-		}
-		res, err := c.ListJobs(ctx, params)
-		if err != nil {
-			return errorResult(err), nil, nil
-		}
-		return nil, flowxtraHTTPToMCPResponse(res), nil
-	})
-
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "flowxtra_get_job_detail",
-		Description: "Get the full description and company profile for a Flowxtra job by its job_id.",
-		Annotations: &mcp.ToolAnnotations{Title: "Get Flowxtra job details", ReadOnlyHint: true},
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in *flowxtraDetailInput) (*mcp.CallToolResult, *flowxtraDetailOutput, error) {
-		if in.JobID == "" {
-			return errorResult(fmt.Errorf("job_id is required (take it from a flowxtra_search_jobs result)")), nil, nil
-		}
-		res, err := c.GetJobDetail(ctx, flowxtra.GetJobDetailParams{HasId: in.JobID})
-		if err != nil {
-			return errorResult(err), nil, nil
-		}
-		envelope, ok := res.(*flowxtra.JobDetailEnvelope)
-		if !ok {
-			return errorResult(fmt.Errorf("job %q not found (it may have expired)", in.JobID)), nil, nil
-		}
-		return nil, flowxtraHTTPToMCPDetail(envelope.Data), nil
-	})
+	addReadTool(s, "flowxtra_search_jobs", "Search Flowxtra jobs",
+		"Search live jobs across every company hosted on the Flowxtra ATS platform (board-wide, all narrowing server-side).",
+		flowxtraSearchInputSchema, func(ctx context.Context, in *flowxtraSearchInput) (*flowxtraSearchOutput, error) {
+			params := flowxtra.ListJobsParams{
+				PerPage:     flowxtra.NewOptInt(flowxtraPageSize),
+				SearchKey:   flowxtraOpt(in.Query, flowxtra.NewOptString),
+				Location:    flowxtraOpt(in.Location, flowxtra.NewOptString),
+				CompanyName: flowxtraOpt(in.Company, flowxtra.NewOptString),
+				Page:        flowxtraOpt(in.Page, flowxtra.NewOptInt),
+			}
+			// The schema already enum-guards workplace; this guards direct
+			// callers and clients that skip schema validation.
+			if err := validateOptEnum(in.Workplace, "workplace", func(v flowxtra.ListJobsWorkplace) {
+				params.Workplace = flowxtra.NewOptListJobsWorkplace(v)
+			}); err != nil {
+				return nil, err
+			}
+			res, err := c.ListJobs(ctx, params)
+			if err != nil {
+				return nil, err
+			}
+			return &flowxtraSearchOutput{
+				Total:    res.Data.Total,
+				Page:     res.Data.CurrentPage,
+				LastPage: res.Data.LastPage,
+				Data: mapSlice(res.Data.Data, func(j flowxtra.JobSummary) flowxtraJobSummary {
+					return flowxtraJobSummary{
+						Title:     j.Title,
+						Company:   j.NameCompany,
+						Location:  flowxtraLocation(j.CityCompany, j.StateCompany, j.CountryCompany),
+						Workplace: j.Workplace,
+						Salary:    flowxtraSalary(j.Currency, j.MinSalary, j.MaxSalary, j.Salary, j.RateSalary),
+						PostedAt:  j.DateShare.Format("2006-01-02"),
+						JobID:     j.HasID,
+						URL:       j.UrlJobApplay,
+					}
+				}),
+			}, nil
+		})
+	addReadTool(s, "flowxtra_get_job_detail", "Get Flowxtra job details",
+		"Get the full description and company profile for a Flowxtra job by its job_id.", nil,
+		func(ctx context.Context, in *flowxtraDetailInput) (*flowxtraDetailOutput, error) {
+			if in.JobID == "" {
+				return nil, fmt.Errorf("job_id is required (take it from a flowxtra_search_jobs result)")
+			}
+			res, err := c.GetJobDetail(ctx, flowxtra.GetJobDetailParams{HasId: in.JobID})
+			if err != nil {
+				return nil, err
+			}
+			envelope, ok := res.(*flowxtra.JobDetailEnvelope)
+			if !ok {
+				return nil, fmt.Errorf("job %q not found (it may have expired)", in.JobID)
+			}
+			job := envelope.Data
+			state, country := "", ""
+			if office, ok := job.CompanyOffice.Get(); ok {
+				if v, ok := office.State.Get(); ok {
+					state = v.Name
+				}
+				if v, ok := office.Country.Get(); ok {
+					country = v.Name
+				}
+			}
+			return &flowxtraDetailOutput{
+				Title:           job.Title,
+				Company:         job.Company.Name,
+				CompanyWebsite:  job.Company.Website.Or(""),
+				Location:        flowxtraLocation(state, country),
+				Workplace:       job.Workplace,
+				Seniority:       job.Seniority.Or(""),
+				EmploymentTypes: mapSlice(job.JobTypeJob, func(et flowxtra.EmploymentType) string { return et.Name }),
+				Salary:          flowxtraSalary(job.Currency, job.MinSalary, job.MaxSalary, job.Salary, job.RateSalary),
+				Description:     htmlToText(job.Description),
+				ApplyURL:        job.UrlJobApplay,
+			}, nil
+		})
 }

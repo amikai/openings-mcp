@@ -8,40 +8,28 @@ import (
 )
 
 func TestBuildSearchFilters(t *testing.T) {
-	tests := []struct {
+	for _, tt := range []struct {
 		name    string
 		flags   searchFlags
 		want    map[string]string
 		wantErr string
 	}{
 		{
-			name:  "dynamic tenant dimensions",
-			flags: searchFlags{filters: []string{"customfield1=Professional", "businessUnit=Cloud"}},
-			want:  map[string]string{"customfield1": "Professional", "businessUnit": "Cloud"},
+			"dynamic tenant dimensions",
+			searchFlags{filters: []string{"customfield1=Professional", "businessUnit=Cloud"}},
+			map[string]string{"customfield1": "Professional", "businessUnit": "Cloud"},
+			"",
 		},
 		{
-			name:  "legacy flags remain supported",
-			flags: searchFlags{department: "Engineering", careerStatus: "Professional", country: "DE"},
-			want:  map[string]string{"department": "Engineering", "customfield3": "Professional", "country": "DE"},
+			"legacy flags remain supported",
+			searchFlags{department: "Engineering", careerStatus: "Professional", country: "DE"},
+			map[string]string{"department": "Engineering", "customfield3": "Professional", "country": "DE"},
+			"",
 		},
-		{
-			name:    "malformed",
-			flags:   searchFlags{filters: []string{"department"}},
-			wantErr: "must be name=value",
-		},
-		{
-			name:    "duplicate dynamic key",
-			flags:   searchFlags{filters: []string{"country=DE", "country=US"}},
-			wantErr: "specified more than once",
-		},
-		{
-			name:    "dynamic and legacy conflict",
-			flags:   searchFlags{filters: []string{"country=US"}, country: "DE"},
-			wantErr: `conflicts with "--country"`,
-		},
-	}
-
-	for _, tt := range tests {
+		{"malformed", searchFlags{filters: []string{"department"}}, nil, "must be name=value"},
+		{"duplicate dynamic key", searchFlags{filters: []string{"country=DE", "country=US"}}, nil, "specified more than once"},
+		{"dynamic and legacy conflict", searchFlags{filters: []string{"country=US"}, country: "DE"}, nil, `conflicts with "--country"`},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := buildSearchFilters(tt.flags)
 			if tt.wantErr != "" {

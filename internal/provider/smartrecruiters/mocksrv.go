@@ -4,6 +4,8 @@ import (
 	_ "embed"
 	"net/http"
 	"net/http/httptest"
+
+	"github.com/amikai/openings-mcp/internal/provider/mockhttp"
 )
 
 //go:embed testdata/postings_rsp.json
@@ -34,36 +36,13 @@ const MockUnknownCompany = "this-company-does-not-exist-xyz"
 // fixtures were captured from Equinox's live board (see testdata/*.hurl).
 // The caller owns the server and must Close it.
 func NewMockServer() *httptest.Server {
-	mux := http.NewServeMux()
-
-	mux.HandleFunc("/v1/companies/equinox/postings", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("q") == "trainer" {
-			serveMockJSON(mockPostingsFilteredRsp)(w, r)
-			return
-		}
-		serveMockJSON(mockPostingsRsp)(w, r)
+	return mockhttp.Server(map[string]http.HandlerFunc{
+		"/v1/companies/equinox/postings": mockhttp.QuerySwitch("q", map[string]http.HandlerFunc{
+			"trainer": mockhttp.JSONUTF8(mockPostingsFilteredRsp),
+		}, mockhttp.JSONUTF8(mockPostingsRsp)),
+		"/v1/companies/" + MockUnknownCompany + "/postings": mockhttp.JSONUTF8(mockPostingsUnknownCompanyRsp),
+		"/v1/companies/equinox/postings/744000137225639":    mockhttp.JSONUTF8(mockPostingDetailRsp),
+		"/v1/companies/equinox/postings/000000000000":       mockhttp.JSONStatus(http.StatusNotFound, mockPostingNotFoundRsp),
+		"/v1/companies/equinox/departments":                 mockhttp.JSONUTF8(mockDepartmentsRsp),
 	})
-
-	mux.HandleFunc("/v1/companies/"+MockUnknownCompany+"/postings", serveMockJSON(mockPostingsUnknownCompanyRsp))
-
-	mux.HandleFunc("/v1/companies/equinox/postings/744000137225639", serveMockJSON(mockPostingDetailRsp))
-
-	mux.HandleFunc("/v1/companies/equinox/postings/000000000000", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusNotFound)
-		w.Write(mockPostingNotFoundRsp)
-	})
-
-	mux.HandleFunc("/v1/companies/equinox/departments", serveMockJSON(mockDepartmentsRsp))
-
-	return httptest.NewServer(mux)
-}
-
-func serveMockJSON(data []byte) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		// Matches the live API's header; the generated decoder strips the
-		// charset parameter before matching against the spec.
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.Write(data)
-	}
 }

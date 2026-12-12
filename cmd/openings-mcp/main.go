@@ -58,11 +58,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-var (
-	version = "version"
-	commit  = "commit"
-	date    = "date"
-)
+var version, commit, date = "version", "commit", "date"
 
 // serverInstructions carries the cross-tool guidance for host LLMs: provider
 // routing and the shared search→detail flow. Per-tool behavior stays in each
@@ -90,32 +86,37 @@ Context management:
 // OPENINGS_MCP_LOG_LEVEL, and so on. An explicit flag wins over the
 // environment, and a value the flag's type can't parse is a startup error
 // rather than a silent fallback to the default.
-const envVarPrefix = "OPENINGS_MCP"
+//
+// defaultHTTPAddr is where --http listens when given no address of its own.
+const envVarPrefix, defaultHTTPAddr = "OPENINGS_MCP", ":8080"
 
-func main() {
-	os.Exit(run())
-}
+func main() { os.Exit(run()) }
 
 // run carries main's body so the deferred log-file cleanup survives every
 // exit path; only main itself calls os.Exit.
 func run() int {
+	if err := runErr(); err != nil && !errors.Is(err, ff.ErrHelp) {
+		fmt.Fprintln(os.Stderr, "err:", err)
+		return 1
+	}
+	return 0
+}
+
+func runErr() error {
 	fs := ff.NewFlagSet("openings-mcp")
-	var (
-		logFile              = fs.StringLong("log-file", "", "path to the log file (defaults to empty, outputs to stderr)")
-		logLevel             = fs.StringLong("log-level", "info", "minimum log level: debug, info, warn, or error")
-		enableCommandLogging = fs.BoolLong("enable-command-logging", "log raw JSON-RPC traffic to the log output (stdio only)")
-		versionFlag          = fs.BoolLong("version", "print version information and exit")
-		dumpCacheTTL         = fs.DurationLong("dump-cache-ttl", ats.DefaultDumpCacheTTL, "TTL for full-board dump cache; <=0 disables the cache")
-	)
+	logFile := fs.StringLong("log-file", "", "path to the log file (defaults to empty, outputs to stderr)")
+	logLevel := fs.StringLong("log-level", "info", "minimum log level: debug, info, warn, or error")
+	enableCommandLogging := fs.BoolLong("enable-command-logging", "log raw JSON-RPC traffic to the log output (stdio only)")
+	versionFlag := fs.BoolLong("version", "print version information and exit")
+	dumpCacheTTL := fs.DurationLong("dump-cache-ttl", ats.DefaultDumpCacheTTL, "TTL for full-board dump cache; <=0 disables the cache")
 	serveHTTP := &httpFlag{addr: defaultHTTPAddr}
 	if _, err := fs.AddFlag(ff.FlagConfig{
 		LongName:      "http",
 		Value:         serveHTTP,
-		Usage:         "serve streamable HTTP instead of stdio, on " + defaultHTTPAddr + "; --http=ADDR picks another address",
 		NoPlaceholder: true,
+		Usage:         "serve streamable HTTP instead of stdio, on " + defaultHTTPAddr + "; --http=ADDR picks another address",
 	}); err != nil {
-		fmt.Fprintln(os.Stderr, "err:", err)
-		return 1
+		return err
 	}
 
 	cmd := &ff.Command{
@@ -125,38 +126,28 @@ func run() int {
 	}
 	if err := cmd.Parse(os.Args[1:], ff.WithEnvVarPrefix(envVarPrefix)); err != nil {
 		fmt.Fprintln(os.Stderr, ffhelp.Command(cmd))
-		if errors.Is(err, ff.ErrHelp) {
-			return 0
-		}
-		fmt.Fprintln(os.Stderr, "err:", err)
-		return 1
+		return err
 	}
-
 	if *versionFlag {
 		fmt.Printf("Version: %s\nCommit: %s\nBuild Date: %s\n", version, commit, date)
-		return 0
+		return nil
 	}
-
 	// LoggingTransport wraps a Transport, which the HTTP handler never
 	// exposes. Reject the combination rather than silently dropping it;
 	// LoggingMiddleware still logs every JSON-RPC message either way.
 	if serveHTTP.enabled && *enableCommandLogging {
-		fmt.Fprintln(os.Stderr, "err: --enable-command-logging applies to the stdio transport only")
-		return 1
+		return errors.New("--enable-command-logging applies to the stdio transport only")
 	}
-
 	var level slog.Level
 	if err := level.UnmarshalText([]byte(*logLevel)); err != nil {
-		fmt.Fprintf(os.Stderr, "invalid log-level %q: %v\n", *logLevel, err)
-		return 1
+		return fmt.Errorf("invalid log-level %q: %w", *logLevel, err)
 	}
 
 	logOutput := io.Writer(os.Stderr)
 	if *logFile != "" {
 		file, err := os.OpenFile(*logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "open log file: %v\n", err)
-			return 1
+			return fmt.Errorf("open log file: %w", err)
 		}
 		defer file.Close()
 		logOutput = file
@@ -165,32 +156,20 @@ func run() int {
 
 	// Process-local dump cache for full-dump ATS adapters. Injected into
 	// adapters; nil when --dump-cache-ttl <= 0 (opt out by not constructing).
-	ttl := *dumpCacheTTL
 	var dumpCache *ats.DumpCache
-	if ttl > 0 {
-		dumpCache = ats.NewDumpCache(ats.DumpCacheConfig{TTL: ttl})
+	if *dumpCacheTTL > 0 {
+		dumpCache = ats.NewDumpCache(ats.DumpCacheConfig{TTL: *dumpCacheTTL})
 	}
-	logger.Info("dump cache configured",
-		"enabled", dumpCache != nil,
-		"ttl", ttl.String(),
-		"max_entries", ats.DefaultDumpCacheMaxEntries,
-	)
+	logger.Info("dump cache configured", "enabled", dumpCache != nil, "ttl", dumpCacheTTL.String(), "max_entries", ats.DefaultDumpCacheMaxEntries)
 
-	var runErr error
 	if serveHTTP.enabled {
-		runErr = runHTTP(serveHTTP.addr, logger, dumpCache)
-	} else {
-		var transport mcp.Transport = &mcp.StdioTransport{}
-		if *enableCommandLogging {
-			transport = &mcp.LoggingTransport{Transport: transport, Writer: logOutput}
-		}
-		runErr = runStdio(transport, logger, dumpCache)
+		return runHTTP(serveHTTP.addr, logger, dumpCache)
 	}
-	if runErr != nil {
-		logger.Error("server terminated", "error", runErr)
-		return 1
+	var transport mcp.Transport = &mcp.StdioTransport{}
+	if *enableCommandLogging {
+		transport = &mcp.LoggingTransport{Transport: transport, Writer: logOutput}
 	}
-	return 0
+	return runStdio(transport, logger, dumpCache)
 }
 
 // runStdio serves the MCP server until the client closes stdin. The transport
@@ -201,14 +180,11 @@ func runStdio(transport mcp.Transport, logger *slog.Logger, dumpCache *ats.DumpC
 	if err != nil {
 		return err
 	}
-	if err := server.Run(context.Background(), transport); err != nil && !errors.Is(err, io.EOF) {
-		return err
+	if err = server.Run(context.Background(), transport); errors.Is(err, io.EOF) {
+		return nil
 	}
-	return nil
+	return err
 }
-
-// defaultHTTPAddr is where --http listens when given no address of its own.
-const defaultHTTPAddr = ":8080"
 
 // httpFlag backs --http, which reads as a bool that carries an optional
 // address: plain --http listens on defaultHTTPAddr, --http=:9000 on :9000,
@@ -261,16 +237,14 @@ func runHTTP(addr string, logger *slog.Logger, dumpCache *ats.DumpCache) error {
 	if err != nil {
 		return err
 	}
-
 	httpServer := &http.Server{
 		Addr: addr,
-		Handler: mcp.NewStreamableHTTPHandler(
-			func(*http.Request) *mcp.Server { return server },
-			&mcp.StreamableHTTPOptions{Stateless: true, Logger: logger},
-		),
+		Handler: mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{
+			Stateless: true,
+			Logger:    logger,
+		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-
 	g := &oklogrun.Group{}
 	g.Add(oklogrun.SignalHandler(context.Background(), syscall.SIGINT, syscall.SIGTERM))
 	g.Add(func() error {
@@ -282,96 +256,90 @@ func runHTTP(addr string, logger *slog.Logger, dumpCache *ats.DumpCache) error {
 			logger.Warn("HTTP shutdown failed", "error", err)
 		}
 	})
-
 	// A signal is how this server is meant to stop, and Serve always ends in
 	// ErrServerClosed once Shutdown runs; neither is a failure.
-	err = g.Run()
-	if errors.Is(err, oklogrun.ErrSignal) || errors.Is(err, http.ErrServerClosed) {
+	if err = g.Run(); errors.Is(err, oklogrun.ErrSignal) || errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
 	return err
 }
 
+func capture[T any](firstErr *error, label string, fn func() (T, error)) T {
+	v, err := fn()
+	if err != nil && *firstErr == nil {
+		*firstErr = err
+		if label != "" {
+			*firstErr = fmt.Errorf("%s: %w", label, err)
+		}
+	}
+	return v
+}
+
 // newProviderServer wires every provider client and the ATS registry into one
 // MCP server; both transports serve the same value.
 func newProviderServer(logger *slog.Logger, dumpCache *ats.DumpCache) (*mcp.Server, error) {
+	const timeout = 30 * time.Second
 	// One connection pool, with a ceiling so a hung upstream fails that call
 	// instead of stalling the MCP session.
-	hc104 := &http.Client{Timeout: 30 * time.Second, Transport: job104.BrowserTransport{}}
-
-	c104, err := job104.NewClient("https://www.104.com.tw", job104.WithClient(hc104))
-	if err != nil {
-		return nil, err
-	}
-
-	hc := &http.Client{Timeout: 30 * time.Second}
-	cAmazon, err := amazon.NewClient("https://www.amazon.jobs", amazon.WithClient(hc))
-	if err != nil {
-		return nil, fmt.Errorf("create Amazon client: %w", err)
-	}
-
+	hc := &http.Client{Timeout: timeout}
+	hc104 := &http.Client{Timeout: timeout, Transport: job104.BrowserTransport{}}
 	// Eightfold's edge 403s Go's default User-Agent instead of returning
 	// JSON, so it gets its own client rather than sharing hc.
-	hcEightfold := &http.Client{Timeout: 30 * time.Second, Transport: eightfold.BrowserTransport{}}
-
-	cCake, err := cake.NewClient("https://api.cake.me", cake.WithClient(hc))
-	if err != nil {
-		return nil, err
-	}
-
-	cTsmc := tsmc.NewClient("https://careers.tsmc.com", hc)
-
-	cGoogle := google.NewClient("https://www.google.com/about/careers/applications", hc)
-
-	cApple, err := apple.NewJobsClient("https://jobs.apple.com", hc)
-	if err != nil {
-		return nil, fmt.Errorf("create Apple client: %w", err)
-	}
-
-	jarLinkedin, _ := cookiejar.New(nil)
-	cLinkedin := linkedin.NewClient("https://www.linkedin.com", &http.Client{Timeout: 30 * time.Second, Jar: jarLinkedin})
-
-	cIndeed := indeed.NewClient("https://apis.indeed.com/graphql", hc)
-
-	cFlowxtra, err := flowxtra.NewClient("https://app.flowxtra.com/api", flowxtra.WithClient(hc))
-	if err != nil {
-		return nil, fmt.Errorf("create Flowxtra client: %w", err)
-	}
-
+	hcEightfold := &http.Client{Timeout: timeout, Transport: eightfold.BrowserTransport{}}
 	// freehire asks callers to name themselves by User-Agent rather than
 	// requiring it, so it gets its own client rather than sharing hc.
-	hcFreehire := &http.Client{Timeout: 30 * time.Second, Transport: freehire.Transport{}}
-	cFreehire, err := freehire.NewClient("https://freehire.me/api/v1", freehire.WithClient(hcFreehire))
-	if err != nil {
-		return nil, fmt.Errorf("create freehire client: %w", err)
-	}
+	hcFreehire := &http.Client{Timeout: timeout, Transport: freehire.Transport{}}
+	jarLinkedin, _ := cookiejar.New(nil)
 
-	cJobindex := jobindex.NewClient("https://www.jobindex.dk", hc)
-
-	cMynavi := mynavi.NewClient("https://tenshoku.mynavi.jp", hc)
-
-	cMeta := meta.NewClient("https://www.metacareers.com", hc)
-
-	registry, err := newATSRegistry(hc, hcEightfold, dumpCache)
+	var err error
+	cAmazon := capture(&err, "create Amazon client",
+		func() (*amazon.Client, error) {
+			return amazon.NewClient("https://www.amazon.jobs", amazon.WithClient(hc))
+		})
+	c104 := capture(&err, "", func() (*job104.Client, error) {
+		return job104.NewClient("https://www.104.com.tw", job104.WithClient(hc104))
+	})
+	cApple := capture(&err, "create Apple client", func() (*apple.JobsClient, error) { return apple.NewJobsClient("https://jobs.apple.com", hc) })
+	cCake := capture(&err, "", func() (*cake.Client, error) { return cake.NewClient("https://api.cake.me", cake.WithClient(hc)) })
+	cFlowxtra := capture(&err, "create Flowxtra client",
+		func() (*flowxtra.Client, error) {
+			return flowxtra.NewClient("https://app.flowxtra.com/api", flowxtra.WithClient(hc))
+		})
+	cFreehire := capture(&err, "create freehire client",
+		func() (*freehire.Client, error) {
+			return freehire.NewClient("https://freehire.me/api/v1", freehire.WithClient(hcFreehire))
+		})
+	registry := capture(&err, "", func() (*ats.Registry, error) { return newATSRegistry(hc, hcEightfold, dumpCache) })
 	if err != nil {
 		return nil, err
 	}
 
-	return newServer(&providerClients{
-		amazon:   cAmazon,
-		job104:   c104,
-		apple:    cApple,
-		cake:     cCake,
-		tsmc:     cTsmc,
-		google:   cGoogle,
-		linkedin: cLinkedin,
-		indeed:   cIndeed,
-		flowxtra: cFlowxtra,
-		freehire: cFreehire,
-		jobindex: cJobindex,
-		mynavi:   cMynavi,
-		meta:     cMeta,
-	}, registry, logger), nil
+	server := mcp.NewServer(&mcp.Implementation{
+		Name:    "openings-mcp",
+		Version: version,
+	}, &mcp.ServerOptions{
+		Instructions: serverInstructions,
+		Logger:       logger,
+	})
+	server.AddReceivingMiddleware(logging.LoggingMiddleware(logger))
+	// Registered last so it wraps outermost, catching panics from tool
+	// handlers and from other middleware alike.
+	server.AddReceivingMiddleware(logging.RecoveryMiddleware(logger))
+	openingsmcp.RegisterAmazon(server, cAmazon)
+	openingsmcp.RegisterJob104(server, c104)
+	openingsmcp.RegisterApple(server, cApple)
+	openingsmcp.RegisterCake(server, cCake)
+	openingsmcp.RegisterTsmc(server, tsmc.NewClient("https://careers.tsmc.com", hc))
+	openingsmcp.RegisterGoogle(server, google.NewClient("https://www.google.com/about/careers/applications", hc))
+	openingsmcp.RegisterLinkedin(server, linkedin.NewClient("https://www.linkedin.com", &http.Client{Timeout: timeout, Jar: jarLinkedin}))
+	openingsmcp.RegisterIndeed(server, indeed.NewClient("https://apis.indeed.com/graphql", hc))
+	openingsmcp.RegisterFlowxtra(server, cFlowxtra)
+	openingsmcp.RegisterFreehire(server, cFreehire)
+	openingsmcp.RegisterJobindex(server, jobindex.NewClient("https://www.jobindex.dk", hc))
+	openingsmcp.RegisterMynavi(server, mynavi.NewClient("https://tenshoku.mynavi.jp", hc))
+	openingsmcp.RegisterMeta(server, meta.NewClient("https://www.metacareers.com", hc))
+	openingsmcp.RegisterCompany(server, registry)
+	return server, nil
 }
 
 // newATSRegistry wires all unified company adapters over one shared
@@ -391,106 +359,33 @@ func newATSRegistry(hc, hcEightfold *http.Client, dumpCache *ats.DumpCache) (*at
 // same list the server actually runs, rather than a redeclared copy that
 // could drift from it. dumpCache is injected into full-dump adapters (nil is fine).
 func atsAdapters(hc, hcEightfold *http.Client, dumpCache *ats.DumpCache) ([]ats.Adapter, error) {
-	leverAdapter, err := ats.NewLeverAdapter("https://api.lever.co", hc, dumpCache)
-	if err != nil {
-		return nil, fmt.Errorf("create Lever ATS adapter: %w", err)
+	var err error
+	addE := func(label string, fn func() (ats.Adapter, error)) ats.Adapter {
+		return capture(&err, "create "+label+" ATS adapter", fn)
 	}
-	ashbyAdapter, err := ats.NewAshbyAdapter("https://api.ashbyhq.com", hc, dumpCache)
-	if err != nil {
-		return nil, fmt.Errorf("create Ashby ATS adapter: %w", err)
-	}
-	greenhouseAdapter, err := ats.NewGreenhouseAdapter("https://boards-api.greenhouse.io/v1", hc, dumpCache)
-	if err != nil {
-		return nil, fmt.Errorf("create Greenhouse ATS adapter: %w", err)
-	}
-	smartrecruitersAdapter, err := ats.NewSmartRecruitersAdapter("https://api.smartrecruiters.com", hc)
-	if err != nil {
-		return nil, fmt.Errorf("create SmartRecruiters ATS adapter: %w", err)
-	}
-	workableAdapter, err := ats.NewWorkableAdapter("https://apply.workable.com", hc)
-	if err != nil {
-		return nil, fmt.Errorf("create Workable ATS adapter: %w", err)
-	}
-	ripplingAdapter, err := ats.NewRipplingAdapter("https://api.rippling.com/platform/api/ats/v1", hc, dumpCache)
-	if err != nil {
-		return nil, fmt.Errorf("create Rippling ATS adapter: %w", err)
-	}
-	mokahrAdapter, err := ats.NewMokaHRAdapter(mokahr.DefaultBaseURL, hc)
-	if err != nil {
-		return nil, fmt.Errorf("create MokaHR ATS adapter: %w", err)
-	}
-	dayforceAdapter, err := ats.NewDayforceAdapter("https://jobs.dayforcehcm.com", hc)
-	if err != nil {
-		return nil, fmt.Errorf("create Dayforce ATS adapter: %w", err)
-	}
-
-	return []ats.Adapter{
+	adapters := []ats.Adapter{
 		ats.NewWorkdayAdapter(hc),
-		leverAdapter,
-		ashbyAdapter,
-		greenhouseAdapter,
-		ats.NewTeamtailorAdapter(hc, dumpCache),
-		ats.NewRecruiteeAdapter(hc, dumpCache),
-		ats.NewHerpAdapter(hc, dumpCache),
-		ats.NewEngageAdapter(hc, dumpCache),
-		ats.NewBambooHRAdapter(hc, dumpCache),
-		ats.NewADPMyJobsAdapter(hc, dumpCache),
-		ats.NewEightfoldAdapter(hcEightfold),
-		ats.NewSuccessFactorsAdapter(hc),
-		smartrecruitersAdapter,
-		workableAdapter,
-		ripplingAdapter,
-		ats.NewICIMSAdapter(hc),
-		ats.NewAvatureAdapter(hc),
-		ats.NewOracleAdapter(hc),
-		ats.NewJoinAdapter("https://join.com", hc, dumpCache),
-		ats.NewUltiProAdapter(hc),
+		addE("Lever", func() (ats.Adapter, error) { return ats.NewLeverAdapter("https://api.lever.co", hc, dumpCache) }),
+		addE("Ashby", func() (ats.Adapter, error) { return ats.NewAshbyAdapter("https://api.ashbyhq.com", hc, dumpCache) }),
+		addE("Greenhouse", func() (ats.Adapter, error) {
+			return ats.NewGreenhouseAdapter("https://boards-api.greenhouse.io/v1", hc, dumpCache)
+		}),
+		ats.NewTeamtailorAdapter(hc, dumpCache), ats.NewRecruiteeAdapter(hc, dumpCache),
+		ats.NewHerpAdapter(hc, dumpCache), ats.NewEngageAdapter(hc, dumpCache),
+		ats.NewBambooHRAdapter(hc, dumpCache), ats.NewADPMyJobsAdapter(hc, dumpCache),
+		ats.NewEightfoldAdapter(hcEightfold), ats.NewSuccessFactorsAdapter(hc),
+		addE("SmartRecruiters", func() (ats.Adapter, error) {
+			return ats.NewSmartRecruitersAdapter("https://api.smartrecruiters.com", hc)
+		}),
+		addE("Workable", func() (ats.Adapter, error) { return ats.NewWorkableAdapter("https://apply.workable.com", hc) }),
+		addE("Rippling", func() (ats.Adapter, error) {
+			return ats.NewRipplingAdapter("https://api.rippling.com/platform/api/ats/v1", hc, dumpCache)
+		}),
+		ats.NewICIMSAdapter(hc), ats.NewAvatureAdapter(hc), ats.NewOracleAdapter(hc),
+		ats.NewJoinAdapter("https://join.com", hc, dumpCache), ats.NewUltiProAdapter(hc),
 		ats.NewHrmosAdapter("https://hrmos.co", hc, dumpCache),
-		mokahrAdapter,
-		dayforceAdapter,
-	}, nil
-}
-
-// providerClients bundles one client per per-provider tool family, so
-// newServer's signature doesn't grow with every provider added.
-type providerClients struct {
-	amazon   *amazon.Client
-	job104   *job104.Client
-	apple    *apple.JobsClient
-	cake     *cake.Client
-	tsmc     *tsmc.Client
-	google   *google.Client
-	linkedin *linkedin.Client
-	indeed   *indeed.Client
-	flowxtra *flowxtra.Client
-	freehire *freehire.Client
-	jobindex *jobindex.Client
-	mynavi   *mynavi.Client
-	meta     *meta.Client
-}
-
-func newServer(clients *providerClients, registry *ats.Registry, logger *slog.Logger) *mcp.Server {
-	server := mcp.NewServer(
-		&mcp.Implementation{Name: "openings-mcp", Version: version},
-		&mcp.ServerOptions{Instructions: serverInstructions, Logger: logger},
-	)
-	server.AddReceivingMiddleware(logging.LoggingMiddleware(logger))
-	// Registered last so it wraps outermost, catching panics from tool
-	// handlers and from other middleware alike.
-	server.AddReceivingMiddleware(logging.RecoveryMiddleware(logger))
-	openingsmcp.RegisterAmazon(server, clients.amazon)
-	openingsmcp.RegisterJob104(server, clients.job104)
-	openingsmcp.RegisterApple(server, clients.apple)
-	openingsmcp.RegisterCake(server, clients.cake)
-	openingsmcp.RegisterTsmc(server, clients.tsmc)
-	openingsmcp.RegisterGoogle(server, clients.google)
-	openingsmcp.RegisterLinkedin(server, clients.linkedin)
-	openingsmcp.RegisterIndeed(server, clients.indeed)
-	openingsmcp.RegisterFlowxtra(server, clients.flowxtra)
-	openingsmcp.RegisterFreehire(server, clients.freehire)
-	openingsmcp.RegisterJobindex(server, clients.jobindex)
-	openingsmcp.RegisterMynavi(server, clients.mynavi)
-	openingsmcp.RegisterMeta(server, clients.meta)
-	openingsmcp.RegisterCompany(server, registry)
-	return server
+		addE("MokaHR", func() (ats.Adapter, error) { return ats.NewMokaHRAdapter(mokahr.DefaultBaseURL, hc) }),
+		addE("Dayforce", func() (ats.Adapter, error) { return ats.NewDayforceAdapter("https://jobs.dayforcehcm.com", hc) }),
+	}
+	return adapters, err
 }

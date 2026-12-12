@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestCompaniesAreSortedAndIndexed(t *testing.T) {
+func TestCompanies(t *testing.T) {
 	require.NotEmpty(t, Companies)
 	for i, c := range Companies {
 		assert.Equal(t, c, CompaniesByHost[c.Host])
@@ -15,35 +15,19 @@ func TestCompaniesAreSortedAndIndexed(t *testing.T) {
 			assert.Less(t, Companies[i-1].Name, c.Name)
 		}
 	}
+	assert.Equal(t, "https://career.teamtailor.com/jobs", Company{Name: "Teamtailor", Host: "career.teamtailor.com"}.CareersURL())
 }
 
-func TestLoadCompaniesRejectsDuplicateHost(t *testing.T) {
-	_, err := loadCompanies([]byte(`- company: Acme
-  host: acme.teamtailor.com
-- company: Other Acme
-  host: acme.teamtailor.com
-`))
-	assert.ErrorContains(t, err, "duplicate host")
-}
-
-func TestLoadCompaniesRejectsInvalidHost(t *testing.T) {
-	tests := []struct {
-		name string
-		data string
-	}{
-		{name: "uppercase", data: "- company: Acme\n  host: Acme.teamtailor.com\n"},
-		{name: "port", data: "- company: Acme\n  host: acme.teamtailor.com:443\n"},
-		{name: "missing", data: "- company: Acme\n  host: \"\"\n"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			_, err := loadCompanies([]byte(tt.data))
-			assert.Error(t, err)
+func TestLoadCompaniesErrors(t *testing.T) {
+	for _, tc := range []struct{ name, data, want string }{
+		{"duplicate", "- company: Acme\n  host: acme.teamtailor.com\n- company: Other\n  host: acme.teamtailor.com\n", "duplicate host"},
+		{"uppercase", "- company: Acme\n  host: Acme.teamtailor.com\n", "lowercase"},
+		{"port", "- company: Acme\n  host: acme.teamtailor.com:443\n", "invalid host"},
+		{"missing", "- company: Acme\n  host: \"\"\n", "host is required"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := loadCompanies([]byte(tc.data))
+			assert.ErrorContains(t, err, tc.want)
 		})
 	}
-}
-
-func TestCareersURL(t *testing.T) {
-	c := Company{Name: "Teamtailor", Host: "career.teamtailor.com"}
-	assert.Equal(t, "https://career.teamtailor.com/jobs", c.CareersURL())
 }

@@ -1,7 +1,6 @@
 package openingsmcp
 
 import (
-	"encoding/json"
 	"testing"
 
 	"github.com/amikai/openings-mcp/internal/provider/mynavi"
@@ -10,54 +9,81 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func testMynaviMCPClientServer(t *testing.T) *mcp.ClientSession {
+	t.Helper()
+	srv := mynavi.NewMockServer()
+	t.Cleanup(srv.Close)
+	return newTestMCPClient(t, func(s *mcp.Server) { RegisterMynavi(s, mynavi.NewClient(srv.URL, srv.Client())) })
+}
+
+func TestRegisterMynavi(t *testing.T) {
+	assertRegisteredTools(t, func(s *mcp.Server) {
+		RegisterMynavi(s, mynavi.NewClient("https://tenshoku.mynavi.jp", nil))
+	}, "mynavi_search_jobs", "mynavi_get_job_detail")
+}
+
 func TestMynaviMCPToHTTPRequest(t *testing.T) {
-	got := mynaviMCPToHTTPRequest(&mynaviSearchInput{
-		Keyword:   "Python 機械学習",
-		MinSalary: 700,
-		Page:      2,
-	})
 	assert.Equal(t, &mynavi.JobsRequest{
 		Keywords:  "Python 機械学習",
 		MinSalary: 700,
 		Page:      2,
-	}, got)
-
+	},
+		mynaviMCPToHTTPRequest(&mynaviSearchInput{
+			Keyword:   "Python 機械学習",
+			MinSalary: 700,
+			Page:      2,
+		}))
 	assert.Equal(t, &mynavi.JobsRequest{}, mynaviMCPToHTTPRequest(&mynaviSearchInput{}))
 }
 
 func TestMynaviHTTPToMCPResponse(t *testing.T) {
-	in := mynavi.JobsResponse{
+	got := mynaviHTTPToMCPResponse(&mynavi.JobsResponse{
 		Total: 2,
 		Jobs: []mynavi.Job{
 			{
-				ID: "1-2-3-4", Title: "t1", Company: "c1", CatchCopy: "cc1",
-				EmploymentStatus: "正社員", Conditions: []string{"転勤なし"},
-				Description: "d1", Target: "tg1", Location: "l1", Salary: "s1",
-				FirstYearIncome: "400万円～", UpdatedDate: "2026/07/15", EndDate: "2026/07/30",
+				ID:               "1-2-3-4",
+				Title:            "t1",
+				Company:          "c1",
+				CatchCopy:        "cc1",
+				EmploymentStatus: "正社員",
+				Conditions:       []string{"転勤なし"},
+				Description:      "d1",
+				Target:           "tg1",
+				Location:         "l1",
+				Salary:           "s1",
+				FirstYearIncome:  "400万円～",
+				UpdatedDate:      "2026/07/15",
+				EndDate:          "2026/07/30",
 			},
 			{ID: "5-6-7-8", Title: "t2"},
 		},
-	}
-	got := mynaviHTTPToMCPResponse(&in)
-
-	want := &mynaviSearchOutput{
+	})
+	assert.Equal(t, &mynaviSearchOutput{
 		Total: 2,
 		Data: []mynaviJobSummary{
 			{
-				ID: "1-2-3-4", Title: "t1", Company: "c1", CatchCopy: "cc1",
-				EmploymentStatus: "正社員", Conditions: []string{"転勤なし"},
-				Description: "d1", Target: "tg1", Location: "l1", Salary: "s1",
-				FirstYearIncome: "400万円～", UpdatedDate: "2026/07/15", EndDate: "2026/07/30",
-				URL: "https://tenshoku.mynavi.jp/jobinfo-1-2-3-4/",
+				ID:               "1-2-3-4",
+				Title:            "t1",
+				Company:          "c1",
+				CatchCopy:        "cc1",
+				EmploymentStatus: "正社員",
+				Conditions:       []string{"転勤なし"},
+				Description:      "d1",
+				Target:           "tg1",
+				Location:         "l1",
+				Salary:           "s1",
+				FirstYearIncome:  "400万円～",
+				UpdatedDate:      "2026/07/15",
+				EndDate:          "2026/07/30",
+				URL:              "https://tenshoku.mynavi.jp/jobinfo-1-2-3-4/",
 			},
 			{ID: "5-6-7-8", Title: "t2", URL: "https://tenshoku.mynavi.jp/jobinfo-5-6-7-8/"},
 		},
-	}
-	assert.Equal(t, want, got)
+	}, got)
 }
 
 func TestMynaviHTTPToMCPDetail(t *testing.T) {
-	in := mynavi.JobDetailResponse{
+	got := mynaviHTTPToMCPDetail(&mynavi.JobDetailResponse{
 		ID:                     "1-2-3-4",
 		URL:                    "https://tenshoku.mynavi.jp/jobinfo-1-2-3-4/",
 		Title:                  "t",
@@ -77,10 +103,8 @@ func TestMynaviHTTPToMCPDetail(t *testing.T) {
 		ExperienceRequirements: "req",
 		WorkHours:              "wh",
 		JobBenefits:            "jb",
-	}
-	got := mynaviHTTPToMCPDetail(&in)
-
-	want := &mynaviDetailOutput{
+	})
+	assert.Equal(t, &mynaviDetailOutput{
 		ID:                     "1-2-3-4",
 		URL:                    "https://tenshoku.mynavi.jp/jobinfo-1-2-3-4/",
 		Title:                  "t",
@@ -100,73 +124,14 @@ func TestMynaviHTTPToMCPDetail(t *testing.T) {
 		ExperienceRequirements: "req",
 		WorkHours:              "wh",
 		JobBenefits:            "jb",
-	}
-	assert.Equal(t, want, got)
-}
-
-func testMynaviMCPClientServer(t *testing.T) *mcp.ClientSession {
-	t.Helper()
-	server := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "v0"}, nil)
-	srv := mynavi.NewMockServer()
-	t.Cleanup(srv.Close)
-	client := mynavi.NewClient(srv.URL, srv.Client())
-	RegisterMynavi(server, client)
-
-	serverTransport, clientTransport := mcp.NewInMemoryTransports()
-	serverSession, err := server.Connect(t.Context(), serverTransport, nil)
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		serverSession.Close()
-	})
-
-	mcpClient := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "v0"}, nil)
-	clientSession, err := mcpClient.Connect(t.Context(), clientTransport, nil)
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		clientSession.Close()
-	})
-	return clientSession
-}
-
-func TestRegisterMynavi(t *testing.T) {
-	server := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "v0"}, nil)
-
-	client := mynavi.NewClient("https://tenshoku.mynavi.jp", nil)
-	RegisterMynavi(server, client)
-
-	assertTools(t, server, "mynavi_search_jobs", "mynavi_get_job_detail")
+	}, got)
 }
 
 func TestMynaviSearchJobsE2E(t *testing.T) {
-	clientSession := testMynaviMCPClientServer(t)
+	cs := testMynaviMCPClientServer(t)
+	assertSchemaJSON(t, cs, "mynavi_search_jobs", string(mynaviSearchInputRawSchema))
 
-	res, err := clientSession.ListTools(t.Context(), nil)
-	require.NoError(t, err)
-
-	tool := findTool(res.Tools, "mynavi_search_jobs")
-	require.NotNil(t, tool)
-
-	schema, ok := tool.InputSchema.(map[string]any)
-	require.True(t, ok)
-
-	var wantSchema map[string]any
-	require.NoError(t, json.Unmarshal(mynaviSearchInputRawSchema, &wantSchema))
-	assert.Equal(t, wantSchema, schema)
-
-	callRes, err := clientSession.CallTool(t.Context(), &mcp.CallToolParams{
-		Name: "mynavi_search_jobs",
-		Arguments: map[string]any{
-			"keyword": "Python",
-		},
-	})
-	require.NoError(t, err)
-	require.False(t, callRes.IsError)
-
-	data, err := json.Marshal(callRes.StructuredContent)
-	require.NoError(t, err)
-	var got mynaviSearchOutput
-	require.NoError(t, json.Unmarshal(data, &got))
-
+	got := callTool[mynaviSearchOutput](t, cs, "mynavi_search_jobs", map[string]any{"keyword": "Python"})
 	assert.Equal(t, 2111, got.Total)
 	require.Len(t, got.Data, 50)
 	first := got.Data[0]
@@ -178,37 +143,9 @@ func TestMynaviSearchJobsE2E(t *testing.T) {
 	assert.Equal(t, "https://tenshoku.mynavi.jp/jobinfo-348855-1-29-1/", first.URL)
 }
 
-func TestMynaviSearchJobsInvalidEnumE2E(t *testing.T) {
-	clientSession := testMynaviMCPClientServer(t)
-
-	// A min_salary outside the enum is rejected by the SDK's input-schema
-	// validation before the handler runs, as an IsError tool result.
-	callRes, err := clientSession.CallTool(t.Context(), &mcp.CallToolParams{
-		Name:      "mynavi_search_jobs",
-		Arguments: map[string]any{"min_salary": 720},
-	})
-	require.NoError(t, err)
-	require.True(t, callRes.IsError)
-	text, ok := callRes.Content[0].(*mcp.TextContent)
-	require.True(t, ok)
-	assert.Contains(t, text.Text, `validating /properties/min_salary: enum`)
-}
-
-func TestMynaviGetJobDetailE2E(t *testing.T) {
-	clientSession := testMynaviMCPClientServer(t)
-
-	callRes, err := clientSession.CallTool(t.Context(), &mcp.CallToolParams{
-		Name:      "mynavi_get_job_detail",
-		Arguments: map[string]any{"job_id": "348855-1-29-1"},
-	})
-	require.NoError(t, err)
-	require.False(t, callRes.IsError)
-
-	data, err := json.Marshal(callRes.StructuredContent)
-	require.NoError(t, err)
-	var got mynaviDetailOutput
-	require.NoError(t, json.Unmarshal(data, &got))
-
+func TestMynaviGetJobDetailAndErrorsE2E(t *testing.T) {
+	cs := testMynaviMCPClientServer(t)
+	got := callTool[mynaviDetailOutput](t, cs, "mynavi_get_job_detail", map[string]any{"job_id": "348855-1-29-1"})
 	assert.Equal(t, "348855-1-29-1", got.ID)
 	assert.Equal(t, "ITエンジニア／システムエンジニア（アプリ設計／WEB・オープン・モバイル系）", got.Title)
 	assert.Equal(t, "ウィンヴォルブ株式会社", got.Company)
@@ -218,18 +155,7 @@ func TestMynaviGetJobDetailE2E(t *testing.T) {
 	assert.Equal(t, mynaviLocation{Region: "北海道", Locality: "札幌市"}, got.Locations[0])
 	assert.Equal(t, "4200000", got.SalaryMin)
 	assert.Contains(t, got.Description, "この求人のポイント")
-}
 
-func TestMynaviGetJobDetailNotFoundE2E(t *testing.T) {
-	clientSession := testMynaviMCPClientServer(t)
-
-	callRes, err := clientSession.CallTool(t.Context(), &mcp.CallToolParams{
-		Name:      "mynavi_get_job_detail",
-		Arguments: map[string]any{"job_id": mynavi.MockNotFoundJobID},
-	})
-	require.NoError(t, err)
-	require.True(t, callRes.IsError)
-	text, ok := callRes.Content[0].(*mcp.TextContent)
-	require.True(t, ok)
-	assert.Contains(t, text.Text, "404")
+	assert.Contains(t, callToolErr(t, cs, "mynavi_search_jobs", map[string]any{"min_salary": 720}), "validating /properties/min_salary: enum")
+	assert.Contains(t, callToolErr(t, cs, "mynavi_get_job_detail", map[string]any{"job_id": mynavi.MockNotFoundJobID}), "404")
 }

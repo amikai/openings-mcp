@@ -7,18 +7,11 @@ import (
 	"io"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/go-faster/errors"
 	"github.com/ogen-go/ogen/conv"
 	ht "github.com/ogen-go/ogen/http"
-	"github.com/ogen-go/ogen/otelogen"
 	"github.com/ogen-go/ogen/uri"
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
-	"go.opentelemetry.io/otel/metric"
-	semconv "go.opentelemetry.io/otel/semconv/v1.39.0"
-	"go.opentelemetry.io/otel/trace"
 )
 
 func trimTrailingSlashes(u *url.URL) {
@@ -104,41 +97,7 @@ func (c *Client) GetJobVacancy(ctx context.Context, params GetJobVacancyParams) 
 }
 
 func (c *Client) sendGetJobVacancy(ctx context.Context, params GetJobVacancyParams) (res GetJobVacancyRes, err error) {
-	otelAttrs := []attribute.KeyValue{
-		otelogen.OperationID("getJobVacancy"),
-		semconv.HTTPRequestMethodKey.String("GET"),
-		semconv.URLTemplateKey.String("/hh_recruit_tw_api/portal_api/JobVacancies/{id}"),
-	}
-	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
 
-	// Run stopwatch.
-	startTime := time.Now()
-	defer func() {
-		// Use floating point division here for higher precision (instead of Millisecond method).
-		elapsedDuration := time.Since(startTime)
-		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
-	}()
-
-	// Increment request counter.
-	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
-
-	// Start a span for this request.
-	ctx, span := c.cfg.Tracer.Start(ctx, GetJobVacancyOperation,
-		trace.WithAttributes(otelAttrs...),
-		clientSpanKind,
-	)
-	// Track stage for error reporting.
-	var stage string
-	defer func() {
-		if err != nil {
-			span.RecordError(err)
-			span.SetStatus(codes.Error, stage)
-			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
-		}
-		span.End()
-	}()
-
-	stage = "BuildURL"
 	u := uri.Clone(c.requestURL(ctx))
 	var pathParts [2]string
 	pathParts[0] = "/hh_recruit_tw_api/portal_api/JobVacancies/"
@@ -162,13 +121,11 @@ func (c *Client) sendGetJobVacancy(ctx context.Context, params GetJobVacancyPara
 	}
 	uri.AddPathParts(u, pathParts[:]...)
 
-	stage = "EncodeRequest"
 	r, err := ht.NewRequest(ctx, "GET", u)
 	if err != nil {
 		return res, errors.Wrap(err, "create request")
 	}
 
-	stage = "SendRequest"
 	resp, err := c.cfg.Client.Do(r)
 	if err != nil {
 		return res, errors.Wrap(err, "do request")
@@ -182,7 +139,6 @@ func (c *Client) sendGetJobVacancy(ctx context.Context, params GetJobVacancyPara
 		_ = body.Close()
 	}()
 
-	stage = "DecodeResponse"
 	result, err := decodeGetJobVacancyResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
@@ -202,47 +158,12 @@ func (c *Client) ListJobVacancies(ctx context.Context, params ListJobVacanciesPa
 }
 
 func (c *Client) sendListJobVacancies(ctx context.Context, params ListJobVacanciesParams) (res JobVacancyList, err error) {
-	otelAttrs := []attribute.KeyValue{
-		otelogen.OperationID("listJobVacancies"),
-		semconv.HTTPRequestMethodKey.String("GET"),
-		semconv.URLTemplateKey.String("/hh_recruit_tw_api/portal_api/JobVacancies"),
-	}
-	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
 
-	// Run stopwatch.
-	startTime := time.Now()
-	defer func() {
-		// Use floating point division here for higher precision (instead of Millisecond method).
-		elapsedDuration := time.Since(startTime)
-		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
-	}()
-
-	// Increment request counter.
-	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
-
-	// Start a span for this request.
-	ctx, span := c.cfg.Tracer.Start(ctx, ListJobVacanciesOperation,
-		trace.WithAttributes(otelAttrs...),
-		clientSpanKind,
-	)
-	// Track stage for error reporting.
-	var stage string
-	defer func() {
-		if err != nil {
-			span.RecordError(err)
-			span.SetStatus(codes.Error, stage)
-			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
-		}
-		span.End()
-	}()
-
-	stage = "BuildURL"
 	u := uri.Clone(c.requestURL(ctx))
 	var pathParts [1]string
 	pathParts[0] = "/hh_recruit_tw_api/portal_api/JobVacancies"
 	uri.AddPathParts(u, pathParts[:]...)
 
-	stage = "EncodeQueryParams"
 	q := uri.NewQueryEncoder()
 	{
 		// Encode "workplaceCode" parameter.
@@ -297,13 +218,11 @@ func (c *Client) sendListJobVacancies(ctx context.Context, params ListJobVacanci
 	}
 	u.RawQuery = q.Values().Encode()
 
-	stage = "EncodeRequest"
 	r, err := ht.NewRequest(ctx, "GET", u)
 	if err != nil {
 		return res, errors.Wrap(err, "create request")
 	}
 
-	stage = "SendRequest"
 	resp, err := c.cfg.Client.Do(r)
 	if err != nil {
 		return res, errors.Wrap(err, "do request")
@@ -317,7 +236,6 @@ func (c *Client) sendListJobVacancies(ctx context.Context, params ListJobVacanci
 		_ = body.Close()
 	}()
 
-	stage = "DecodeResponse"
 	result, err := decodeListJobVacanciesResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
@@ -337,53 +255,17 @@ func (c *Client) ListTalentZoneCodes(ctx context.Context) (TalentZoneCodeList, e
 }
 
 func (c *Client) sendListTalentZoneCodes(ctx context.Context) (res TalentZoneCodeList, err error) {
-	otelAttrs := []attribute.KeyValue{
-		otelogen.OperationID("listTalentZoneCodes"),
-		semconv.HTTPRequestMethodKey.String("GET"),
-		semconv.URLTemplateKey.String("/hh_recruit_tw_api/portal_api/Labels/TalentZone/Codes"),
-	}
-	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
 
-	// Run stopwatch.
-	startTime := time.Now()
-	defer func() {
-		// Use floating point division here for higher precision (instead of Millisecond method).
-		elapsedDuration := time.Since(startTime)
-		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
-	}()
-
-	// Increment request counter.
-	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
-
-	// Start a span for this request.
-	ctx, span := c.cfg.Tracer.Start(ctx, ListTalentZoneCodesOperation,
-		trace.WithAttributes(otelAttrs...),
-		clientSpanKind,
-	)
-	// Track stage for error reporting.
-	var stage string
-	defer func() {
-		if err != nil {
-			span.RecordError(err)
-			span.SetStatus(codes.Error, stage)
-			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
-		}
-		span.End()
-	}()
-
-	stage = "BuildURL"
 	u := uri.Clone(c.requestURL(ctx))
 	var pathParts [1]string
 	pathParts[0] = "/hh_recruit_tw_api/portal_api/Labels/TalentZone/Codes"
 	uri.AddPathParts(u, pathParts[:]...)
 
-	stage = "EncodeRequest"
 	r, err := ht.NewRequest(ctx, "GET", u)
 	if err != nil {
 		return res, errors.Wrap(err, "create request")
 	}
 
-	stage = "SendRequest"
 	resp, err := c.cfg.Client.Do(r)
 	if err != nil {
 		return res, errors.Wrap(err, "do request")
@@ -397,7 +279,6 @@ func (c *Client) sendListTalentZoneCodes(ctx context.Context) (res TalentZoneCod
 		_ = body.Close()
 	}()
 
-	stage = "DecodeResponse"
 	result, err := decodeListTalentZoneCodesResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
@@ -417,53 +298,17 @@ func (c *Client) ListWorkplaceCodes(ctx context.Context) (WorkplaceCodeList, err
 }
 
 func (c *Client) sendListWorkplaceCodes(ctx context.Context) (res WorkplaceCodeList, err error) {
-	otelAttrs := []attribute.KeyValue{
-		otelogen.OperationID("listWorkplaceCodes"),
-		semconv.HTTPRequestMethodKey.String("GET"),
-		semconv.URLTemplateKey.String("/hh_recruit_tw_api/portal_api/Labels/Workplace/Codes"),
-	}
-	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
 
-	// Run stopwatch.
-	startTime := time.Now()
-	defer func() {
-		// Use floating point division here for higher precision (instead of Millisecond method).
-		elapsedDuration := time.Since(startTime)
-		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
-	}()
-
-	// Increment request counter.
-	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
-
-	// Start a span for this request.
-	ctx, span := c.cfg.Tracer.Start(ctx, ListWorkplaceCodesOperation,
-		trace.WithAttributes(otelAttrs...),
-		clientSpanKind,
-	)
-	// Track stage for error reporting.
-	var stage string
-	defer func() {
-		if err != nil {
-			span.RecordError(err)
-			span.SetStatus(codes.Error, stage)
-			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
-		}
-		span.End()
-	}()
-
-	stage = "BuildURL"
 	u := uri.Clone(c.requestURL(ctx))
 	var pathParts [1]string
 	pathParts[0] = "/hh_recruit_tw_api/portal_api/Labels/Workplace/Codes"
 	uri.AddPathParts(u, pathParts[:]...)
 
-	stage = "EncodeRequest"
 	r, err := ht.NewRequest(ctx, "GET", u)
 	if err != nil {
 		return res, errors.Wrap(err, "create request")
 	}
 
-	stage = "SendRequest"
 	resp, err := c.cfg.Client.Do(r)
 	if err != nil {
 		return res, errors.Wrap(err, "do request")
@@ -477,7 +322,6 @@ func (c *Client) sendListWorkplaceCodes(ctx context.Context) (res WorkplaceCodeL
 		_ = body.Close()
 	}()
 
-	stage = "DecodeResponse"
 	result, err := decodeListWorkplaceCodesResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")

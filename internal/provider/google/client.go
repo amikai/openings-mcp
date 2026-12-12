@@ -1,3 +1,4 @@
+// Package google reads job listings and details from the public Google Careers site.
 package google
 
 import (
@@ -10,6 +11,7 @@ import (
 	"strconv"
 
 	"github.com/PuerkitoBio/goquery"
+	"github.com/amikai/openings-mcp/internal/provider/httpx"
 )
 
 const jobsPath = "/jobs/results"
@@ -66,45 +68,44 @@ func NewClient(baseURL string, httpClient *http.Client) *Client {
 	}
 }
 
-func (c *Client) jobsRawURL(req *JobsRequest) (string, error) {
+// Jobs returns summaries whose [Job.ID] values are accepted by [Client.JobDetail].
+func (c *Client) Jobs(ctx context.Context, req *JobsRequest) (*JobsResponse, error) {
 	u, err := url.Parse(c.baseURL)
 	if err != nil {
-		return "", fmt.Errorf("parse url %q: %w", c.baseURL, err)
+		return nil, fmt.Errorf("build jobs raw url: parse url %q: %w", c.baseURL, err)
 	}
 	u = u.JoinPath(jobsPath)
-
 	q := u.Query()
-	if req.Query != "" {
-		q.Set("q", req.Query)
+	for k, v := range map[string]string{
+		"q":       req.Query,
+		"skills":  req.Skills,
+		"sort_by": req.SortBy,
+	} {
+		if v != "" {
+			q.Set(k, v)
+		}
 	}
-	addAll(q, "location", req.Locations)
 	if req.HasRemote {
 		q.Set("has_remote", "true")
-	}
-	addAll(q, "target_level", req.TargetLevels)
-	if req.Skills != "" {
-		q.Set("skills", req.Skills)
-	}
-	addAll(q, "degree", req.Degrees)
-	addAll(q, "employment_type", req.EmploymentType)
-	addAll(q, "company", req.Companies)
-	if req.SortBy != "" {
-		q.Set("sort_by", req.SortBy)
 	}
 	if req.Page > 0 {
 		q.Set("page", strconv.Itoa(req.Page))
 	}
-	u.RawQuery = q.Encode()
-	return u.String(), nil
-}
-
-// Jobs returns summaries whose [Job.ID] values are accepted by [Client.JobDetail].
-func (c *Client) Jobs(ctx context.Context, req *JobsRequest) (*JobsResponse, error) {
-	u, err := c.jobsRawURL(req)
-	if err != nil {
-		return nil, fmt.Errorf("build jobs raw url: %w", err)
+	for k, vs := range map[string][]string{
+		"location":        req.Locations,
+		"target_level":    req.TargetLevels,
+		"degree":          req.Degrees,
+		"employment_type": req.EmploymentType,
+		"company":         req.Companies,
+	} {
+		for _, v := range vs {
+			if v != "" {
+				q.Add(k, v)
+			}
+		}
 	}
-	doc, err := c.getHTML(ctx, u, c.baseURL+"/jobs")
+	u.RawQuery = q.Encode()
+	doc, err := c.getHTML(ctx, u.String(), c.baseURL+"/jobs")
 	if err != nil {
 		return nil, fmt.Errorf("search jobs: %w", err)
 	}
@@ -125,8 +126,7 @@ func (c *Client) JobDetail(ctx context.Context, jobID string) (*JobDetailRespons
 	if err != nil {
 		return nil, fmt.Errorf("build job detail url: %w", err)
 	}
-
-	doc, err := c.getHTML(ctx, u, c.baseURL+"/jobs/results")
+	doc, err := c.getHTML(ctx, u, c.baseURL+jobsPath)
 	if err != nil {
 		return nil, fmt.Errorf("job detail %q: %w", jobID, err)
 	}
@@ -138,36 +138,13 @@ func (c *Client) JobDetail(ctx context.Context, jobID string) (*JobDetailRespons
 }
 
 func (c *Client) getHTML(ctx context.Context, rawURL, referer string) (*goquery.Document, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return nil, err
+	h := map[string]string{
+		"User-Agent":      httpx.BrowserUA,
+		"Accept":          "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+		"Accept-Language": "en-US,en;q=0.9",
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
-	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
 	if referer != "" {
-		req.Header.Set("Referer", referer)
+		h["Referer"] = referer
 	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-
-	doc, err := goquery.NewDocumentFromReader(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("parse html: %w", err)
-	}
-	return doc, nil
-}
-
-func addAll(q url.Values, key string, values []string) {
-	for _, value := range values {
-		if value != "" {
-			q.Add(key, value)
-		}
-	}
+	return httpx.GetHTML(ctx, c.httpClient, rawURL, h)
 }

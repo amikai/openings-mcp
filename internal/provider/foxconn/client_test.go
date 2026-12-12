@@ -7,172 +7,89 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestListJobVacancies covers the happy path: a workplaceCode-filtered
-// list. The five always-present fields decode as plain (non-optional)
-// values, and job_type/job_type_name ARE populated on the list endpoint
-// (the opposite of the detail endpoint — see TestGetJobVacancy).
-func TestListJobVacancies(t *testing.T) {
+func TestClient(t *testing.T) {
 	srv := NewMockServer()
-	defer srv.Close()
-
-	client, err := NewClient(srv.URL)
+	t.Cleanup(srv.Close)
+	c, err := NewClient(srv.URL)
 	require.NoError(t, err)
+	ctx := t.Context()
 
-	jobs, err := client.ListJobVacancies(t.Context(), ListJobVacanciesParams{
-		WorkplaceCode: NewOptString("CH"),
-	})
+	// A workplaceCode-filtered list. The five always-present fields decode as
+	// plain (non-optional) values, and job_type/job_type_name are populated on
+	// the list endpoint (the opposite of the detail endpoint, see below). The
+	// second job carries the optional loc_desc; the first does not.
+	jobs, err := c.ListJobVacancies(ctx, ListJobVacanciesParams{WorkplaceCode: NewOptString("CH")})
 	require.NoError(t, err)
 	require.Len(t, jobs, 2)
-
 	first := jobs[0]
-	assert.Equal(t, "8c1889c0bda64b18b9725e0a94aa2eae", first.ID)
-	assert.Equal(t, "PP21081600019", first.JobNo)
-	assert.Equal(t, "【A事業群】 設備採購工程師/主管", first.JobName)
-	assert.Equal(t, "CH", first.Loc)
-	assert.Equal(t, "大陸", first.LocName)
+	assert.Equal(t, []any{
+		"8c1889c0bda64b18b9725e0a94aa2eae",
+		"PP21081600019",
+		"【A事業群】 設備採購工程師/主管",
+		"CH",
+		"大陸",
+		NewOptNilString("TALENTS,MA"),
+		NewOptNilString("新幹班,一般招募(社招/顧問)"),
+		NewOptNilString("鄭州"),
+	},
+		[]any{first.ID, first.JobNo, first.JobName, first.Loc, first.LocName, first.JobType, first.JobTypeName, jobs[1].LocDesc})
+	_, ok := first.LocDesc.Get()
+	assert.False(t, ok)
 
-	// job_type/job_type_name are non-null on the list endpoint.
-	jt, ok := first.JobType.Get()
-	require.True(t, ok, "want job_type populated on the list endpoint")
-	assert.Equal(t, "TALENTS,MA", jt)
-	jtn, ok := first.JobTypeName.Get()
-	require.True(t, ok)
-	assert.Equal(t, "新幹班,一般招募(社招/顧問)", jtn)
-
-	// The second job carries the optional loc_desc; the first does not.
-	_, ok = first.LocDesc.Get()
-	assert.False(t, ok, "want first job's loc_desc absent/null")
-	locDesc, ok := jobs[1].LocDesc.Get()
-	require.True(t, ok)
-	assert.Equal(t, "鄭州", locDesc)
-}
-
-// TestListJobVacanciesKeyword proves keywords= is a real server-side filter
-// that narrows the full ~953-job board down to a handful, not an ignored
-// parameter.
-func TestListJobVacanciesKeyword(t *testing.T) {
-	srv := NewMockServer()
-	defer srv.Close()
-
-	client, err := NewClient(srv.URL)
+	// keywords= is a real server-side filter that narrows the full ~953-job board
+	// down to a handful, not an ignored parameter.
+	kwJobs, err := c.ListJobVacancies(ctx, ListJobVacanciesParams{Keywords: NewOptString("ADAS")})
 	require.NoError(t, err)
-
-	jobs, err := client.ListJobVacancies(t.Context(), ListJobVacanciesParams{
-		Keywords: NewOptString("ADAS"),
-	})
-	require.NoError(t, err)
-	require.Len(t, jobs, 6)
-
-	for _, j := range jobs {
+	require.Len(t, kwJobs, 6)
+	for _, j := range kwJobs {
 		assert.NotEmpty(t, j.JobNo)
 	}
-}
 
-// TestListJobVacanciesEmpty guards the no-404 quirk: an unknown/invalid
-// filter value is HTTP 200 with an empty array, not an error.
-func TestListJobVacanciesEmpty(t *testing.T) {
-	srv := NewMockServer()
-	defer srv.Close()
-
-	client, err := NewClient(srv.URL)
+	// The no-404 quirk: an unknown/invalid filter value is HTTP 200 with an
+	// empty array, not an error.
+	empty, err := c.ListJobVacancies(ctx, ListJobVacanciesParams{WorkplaceCode: NewOptString("ZZZINVALID")})
 	require.NoError(t, err)
+	assert.Empty(t, empty)
 
-	jobs, err := client.ListJobVacancies(t.Context(), ListJobVacanciesParams{
-		WorkplaceCode: NewOptString("ZZZINVALID"),
-	})
+	// The documented list/detail null flip: job_type/job_type_name are null here
+	// even though they were populated on the list endpoint for this same job,
+	// while many detail-only fields (edu_level, treat_desc, expect_date, ...)
+	// are now set.
+	dres, err := c.GetJobVacancy(ctx, GetJobVacancyParams{ID: MockDetailID})
 	require.NoError(t, err)
-	assert.Empty(t, jobs)
-}
-
-// TestGetJobVacancy covers the detail happy path and the documented
-// list/detail null flip: job_type/job_type_name are null here even though
-// they were populated on the list endpoint for this same job, while many
-// detail-only fields (edu_level, treat_desc, expect_date, ...) are now set.
-func TestGetJobVacancy(t *testing.T) {
-	srv := NewMockServer()
-	defer srv.Close()
-
-	client, err := NewClient(srv.URL)
-	require.NoError(t, err)
-
-	res, err := client.GetJobVacancy(t.Context(), GetJobVacancyParams{ID: MockDetailID})
-	require.NoError(t, err)
-
-	got, ok := res.(*JobVacancy)
-	require.True(t, ok, "want *JobVacancy, got %T", res)
-
-	assert.Equal(t, MockDetailID, got.ID)
-	assert.Equal(t, "PP26022700001", got.JobNo)
-
-	// The list/detail null flip: both come back null on detail.
-	_, ok = got.JobType.Get()
-	assert.False(t, ok, "want job_type null on the detail endpoint")
-	_, ok = got.JobTypeName.Get()
-	assert.False(t, ok, "want job_type_name null on the detail endpoint")
-
-	// Detail-only fields the list endpoint never populates.
-	edu, ok := got.EduLevel.Get()
-	require.True(t, ok, "want edu_level populated on the detail endpoint")
-	assert.Equal(t, "C", edu)
-	eduDisplay, ok := got.EduLevelNameAndDesc.Get()
+	got := dres.(*JobVacancy)
+	assert.Equal(t, []any{
+		MockDetailID,
+		"PP26022700001",
+		NewOptNilString("C"),
+		NewOptNilString("大學(含)以上"),
+		NewOptNilString("面議"),
+		NewOptNilString("2026-02-27T00:00:00+08:00"),
+	},
+		[]any{got.ID, got.JobNo, got.EduLevel, got.EduLevelNameAndDesc, got.TreatDesc, got.ExpectDate})
+	_, ok1 := got.JobType.Get()
+	_, ok2 := got.JobTypeName.Get()
+	assert.False(t, ok1 || ok2)
+	desc, ok := got.Desc3.Get()
 	require.True(t, ok)
-	assert.Equal(t, "大學(含)以上", eduDisplay)
-	treat, ok := got.TreatDesc.Get()
-	require.True(t, ok)
-	assert.Equal(t, "面議", treat)
-	expect, ok := got.ExpectDate.Get()
-	require.True(t, ok)
-	assert.Equal(t, "2026-02-27T00:00:00+08:00", expect)
-	req, ok := got.Desc3.Get()
-	require.True(t, ok)
-	assert.Contains(t, req, "CAN/LIN")
-}
+	assert.Contains(t, desc, "CAN/LIN")
 
-// TestGetJobVacancyNotFound guards the RFC 7807 problem+json 404: an
-// unknown detail id returns a ProblemDetails, not a JobVacancy — the
-// opposite of the list endpoint's empty-array-no-404 behavior. traceId is
-// per-request and unstable, so it is deliberately not asserted.
-func TestGetJobVacancyNotFound(t *testing.T) {
-	srv := NewMockServer()
-	defer srv.Close()
-
-	client, err := NewClient(srv.URL)
+	// An unknown detail id is an RFC 7807 problem+json 404 returning a
+	// ProblemDetails, not a JobVacancy: the opposite of the list endpoint's
+	// empty-array-no-404 behavior. traceId is per-request and unstable, so it is
+	// deliberately not asserted.
+	nfRes, err := c.GetJobVacancy(ctx, GetJobVacancyParams{ID: MockNotFoundID})
 	require.NoError(t, err)
+	nf := nfRes.(*ProblemDetails)
+	assert.Equal(t, []any{NewOptInt(404), NewOptString("Not Found")}, []any{nf.Status, nf.Title})
 
-	res, err := client.GetJobVacancy(t.Context(), GetJobVacancyParams{ID: MockNotFoundID})
+	wp, err := c.ListWorkplaceCodes(ctx)
 	require.NoError(t, err)
+	require.NotEmpty(t, wp)
+	assert.Equal(t, []string{"TA", "台灣"}, []string{wp[0].Code, wp[0].Name})
 
-	got, ok := res.(*ProblemDetails)
-	require.True(t, ok, "want *ProblemDetails, got %T", res)
-
-	assert.Equal(t, NewOptInt(404), got.Status)
-	assert.Equal(t, NewOptString("Not Found"), got.Title)
-}
-
-func TestListWorkplaceCodes(t *testing.T) {
-	srv := NewMockServer()
-	defer srv.Close()
-
-	client, err := NewClient(srv.URL)
+	tz, err := c.ListTalentZoneCodes(ctx)
 	require.NoError(t, err)
-
-	codes, err := client.ListWorkplaceCodes(t.Context())
-	require.NoError(t, err)
-	assert.NotEmpty(t, codes)
-	assert.Equal(t, "TA", codes[0].Code)
-	assert.Equal(t, "台灣", codes[0].Name)
-}
-
-func TestListTalentZoneCodes(t *testing.T) {
-	srv := NewMockServer()
-	defer srv.Close()
-
-	client, err := NewClient(srv.URL)
-	require.NoError(t, err)
-
-	codes, err := client.ListTalentZoneCodes(t.Context())
-	require.NoError(t, err)
-	assert.NotEmpty(t, codes)
-	assert.Equal(t, "IAI_KS", codes[0].Code)
-	assert.Equal(t, "高雄軟體研發中心專區", codes[0].Name)
+	require.NotEmpty(t, tz)
+	assert.Equal(t, []string{"IAI_KS", "高雄軟體研發中心專區"}, []string{tz[0].Code, tz[0].Name})
 }

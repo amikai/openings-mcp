@@ -21,23 +21,22 @@ func NewTenantClient(opts ...ClientOption) (*TenantClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &TenantClient{
-		client: c,
-	}, nil
+	return &TenantClient{client: c}, nil
 }
 
-// serverURLByTenant resolves tenant to its confirmed Workday CXS base URL,
-// erroring if tenant isn't a confirmed tenant (see CompaniesByTenant).
-func serverURLByTenant(tenant string) (serverURL *url.URL, err error) {
+// withTenantURL resolves tenant to its confirmed Workday CXS base URL and
+// stores it as ctx's server URL, erroring if tenant isn't a confirmed tenant
+// (see CompaniesByTenant).
+func withTenantURL(ctx context.Context, tenant string) (context.Context, error) {
 	company, ok := CompaniesByTenant[strings.ToLower(tenant)]
 	if !ok {
-		return nil, fmt.Errorf("tenant %q not found", tenant)
+		return ctx, fmt.Errorf("tenant %q not found", tenant)
 	}
 	u, err := url.Parse(company.BaseURL())
 	if err != nil {
-		return nil, fmt.Errorf("parse base URL for tenant %q: %w", tenant, err)
+		return ctx, fmt.Errorf("parse base URL for tenant %q: %w", tenant, err)
 	}
-	return u, nil
+	return WithServerURL(ctx, u), nil
 }
 
 // JobsByTenant searches jobs for tenant, a confirmed Workday tenant slug
@@ -45,11 +44,10 @@ func serverURLByTenant(tenant string) (serverURL *url.URL, err error) {
 // split by [JobDetailKeyFromPath] for [TenantClient.JobDetailByTenant].
 // JobsByTenant errors if tenant isn't confirmed.
 func (c *TenantClient) JobsByTenant(ctx context.Context, tenant string, request *JobsRequest) (*JobsResponse, error) {
-	serverURL, err := serverURLByTenant(tenant)
+	ctx, err := withTenantURL(ctx, tenant)
 	if err != nil {
 		return nil, err
 	}
-	ctx = WithServerURL(ctx, serverURL)
 	return c.client.SearchJobs(ctx, request)
 }
 
@@ -60,15 +58,11 @@ func (c *TenantClient) JobsByTenant(ctx context.Context, tenant string, request 
 // posting qualifies.
 func (rsp *JobsResponse) ToGetJobDetailParams() (GetJobDetailParams, bool) {
 	for _, posting := range rsp.JobPostings {
-		externalPath, ok := posting.ExternalPath.Get()
-		if !ok {
-			continue
+		if externalPath, ok := posting.ExternalPath.Get(); ok {
+			if loc, slug, ok := JobDetailKeyFromPath(externalPath); ok {
+				return GetJobDetailParams{Location: loc, TitleSlug: slug}, true
+			}
 		}
-		location, titleSlug, ok := JobDetailKeyFromPath(externalPath)
-		if !ok {
-			continue
-		}
-		return GetJobDetailParams{Location: location, TitleSlug: titleSlug}, true
 	}
 	return GetJobDetailParams{}, false
 }
@@ -78,10 +72,9 @@ func (rsp *JobsResponse) ToGetJobDetailParams() (GetJobDetailParams, bool) {
 // from [JobDetailKeyFromPath] applied to [JobSummary.ExternalPath].
 // JobDetailByTenant errors if tenant isn't confirmed.
 func (c *TenantClient) JobDetailByTenant(ctx context.Context, tenant, location, titleSlug string) (*JobDetailResponse, error) {
-	serverURL, err := serverURLByTenant(tenant)
+	ctx, err := withTenantURL(ctx, tenant)
 	if err != nil {
 		return nil, err
 	}
-	ctx = WithServerURL(ctx, serverURL)
 	return c.client.GetJobDetail(ctx, GetJobDetailParams{Location: location, TitleSlug: titleSlug})
 }

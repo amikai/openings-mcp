@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+
+	"github.com/amikai/openings-mcp/internal/provider/mockhttp"
 )
 
 //go:embed testdata/jobs_rsp.json
@@ -35,33 +37,18 @@ const mockLocationsRsp = `[{"id":1,"value":"Bengaluru, Karnataka, India","lat":1
 // site fixtures, so tests never hit the live site. The caller owns the server
 // and must Close it.
 func NewMockServer() *httptest.Server {
-	mux := http.NewServeMux()
-
-	mux.HandleFunc("/search-jobs/results", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.Write(mockJobsRsp)
+	return mockhttp.Server(map[string]http.HandlerFunc{
+		"/search-jobs/results": mockhttp.JSON(mockJobsRsp),
+		// The live typeahead answers HTTP 200 with [] for an unknown term, not
+		// an error; the empty array is what makes a location unresolvable.
+		"/search-jobs/locations": func(w http.ResponseWriter, r *http.Request) {
+			if strings.EqualFold(r.URL.Query().Get("term"), MockLocationTerm) {
+				mockhttp.WriteJSON(w, http.StatusOK, []byte(mockLocationsRsp))
+				return
+			}
+			mockhttp.WriteJSON(w, http.StatusOK, []byte(`[]`))
+		},
+		"/job/" + MockCity + "/" + MockSlug + "/" + orgID + "/" + MockJobID: mockhttp.HTML(mockJobDetailRsp),
+		"/job/": mockhttp.HTMLStatus(http.StatusNotFound, []byte("<html><body>Not Found</body></html>")),
 	})
-
-	// The live typeahead answers HTTP 200 with [] for an unknown term, not
-	// an error; the empty array is what makes a location unresolvable.
-	mux.HandleFunc("/search-jobs/locations", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if strings.EqualFold(r.URL.Query().Get("term"), MockLocationTerm) {
-			w.Write([]byte(mockLocationsRsp))
-			return
-		}
-		w.Write([]byte(`[]`))
-	})
-
-	mux.HandleFunc("/job/", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		if r.URL.Path == "/job/"+MockCity+"/"+MockSlug+"/"+orgID+"/"+MockJobID {
-			w.Write(mockJobDetailRsp)
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
-		w.Write([]byte("<html><body>Not Found</body></html>"))
-	})
-
-	return httptest.NewServer(mux)
 }

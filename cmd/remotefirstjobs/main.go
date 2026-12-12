@@ -14,129 +14,16 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
-	"time"
 
-	"github.com/jaytaylor/html2text"
 	"github.com/peterbourgon/ff/v4"
-	"github.com/peterbourgon/ff/v4/ffhelp"
 
+	"github.com/amikai/openings-mcp/internal/cli"
 	"github.com/amikai/openings-mcp/internal/provider/remotefirstjobs"
 )
 
-// apiBaseURL is the single production server in the provider's
-// openapi.yaml (paths carry the /search-jobs suffix).
-const apiBaseURL = "https://remotefirstjobs.com/api"
-
-func main() {
-	os.Exit(run())
-}
-
-func run() int {
-	rootFlags := ff.NewFlagSet("remotefirstjobs")
-	var (
-		baseURL = rootFlags.StringLong("base-url", apiBaseURL, "RemoteFirstJobs API base URL")
-		timeout = rootFlags.DurationLong("timeout", 60*time.Second, "request timeout")
-		format  = rootFlags.StringEnumLong("format", "output format", "text", "json")
-	)
-	rootCmd := &ff.Command{
-		Name:  "remotefirstjobs",
-		Usage: "remotefirstjobs [FLAGS] <search|detail> [FLAGS]",
-		Flags: rootFlags,
-	}
-
-	searchFS := ff.NewFlagSet("search").SetParent(rootFlags)
-	var (
-		query    = searchFS.StringLong("query", "", `full-text search term, e.g. "python" or "react engineer"`)
-		category = searchFS.StringLong("category", "", `category filter, e.g. "software-development" or "design" (see openapi.yaml for the full list)`)
-		page     = searchFS.IntLong("page", 0, "page number, 0-4 (100 jobs per page)")
-		limit    = searchFS.IntLong("limit", 20, "max results to print out of the fetched page")
-	)
-	searchCmd := &ff.Command{
-		Name:      "search",
-		Usage:     "remotefirstjobs search [--query TEXT] [--category NAME] [--page 0-4] [--limit N] [--format text|json]",
-		ShortHelp: "search jobs server-side (newest first, 24h publication delay)",
-		Flags:     searchFS,
-		Exec: func(ctx context.Context, args []string) error {
-			if len(args) > 0 {
-				return fmt.Errorf("search takes no positional arguments, got %v (did you forget a flag name?)", args)
-			}
-			if *page < 0 || *page > 4 {
-				return fmt.Errorf("--page must be between 0 and 4, got %d", *page)
-			}
-			if *limit < 1 {
-				return fmt.Errorf("--limit must be >= 1, got %d", *limit)
-			}
-			return runSearch(ctx, searchFlags{
-				baseURL:  *baseURL,
-				timeout:  *timeout,
-				format:   *format,
-				query:    *query,
-				category: *category,
-				page:     *page,
-				limit:    *limit,
-			})
-		},
-	}
-	rootCmd.Subcommands = append(rootCmd.Subcommands, searchCmd)
-
-	detailFS := ff.NewFlagSet("detail").SetParent(rootFlags)
-	var (
-		jobID          = detailFS.StringLong("id", "", "job id (slug) from a search result")
-		detailQuery    = detailFS.StringLong("query", "", "the search term the id was found under (narrows the page scan)")
-		detailCategory = detailFS.StringLong("category", "", "the job's category (narrows the page scan)")
-	)
-	detailCmd := &ff.Command{
-		Name:      "detail",
-		Usage:     "remotefirstjobs detail --id JOB-ID [--query TEXT] [--category NAME] [--format text|json]",
-		ShortHelp: "print one job in full (resolved by scanning search pages; there is no detail endpoint)",
-		Flags:     detailFS,
-		Exec: func(ctx context.Context, args []string) error {
-			if len(args) > 0 {
-				return fmt.Errorf("detail takes no positional arguments, got %v (did you mean --id %q?)", args, args[0])
-			}
-			if *jobID == "" {
-				return errors.New("--id is required (take it from a search result's ID)")
-			}
-			return runDetail(ctx, detailFlags{
-				baseURL: *baseURL,
-				timeout: *timeout,
-				format:  *format,
-				jobID:   *jobID,
-				opts: remotefirstjobs.FindOptions{
-					Query:    *detailQuery,
-					Category: *detailCategory,
-				},
-			})
-		},
-	}
-	rootCmd.Subcommands = append(rootCmd.Subcommands, detailCmd)
-
-	if err := rootCmd.Parse(os.Args[1:]); err != nil {
-		fmt.Fprintln(os.Stderr, ffhelp.Command(rootCmd.GetSelected()))
-		if errors.Is(err, ff.ErrHelp) {
-			return 0
-		}
-		fmt.Fprintln(os.Stderr, "err:", err)
-		return 1
-	}
-	if rootCmd.GetSelected() == rootCmd {
-		fmt.Fprintln(os.Stderr, ffhelp.Command(rootCmd))
-		fmt.Fprintln(os.Stderr, "err: a subcommand (search or detail) is required")
-		return 1
-	}
-	if err := rootCmd.Run(context.Background()); err != nil {
-		fmt.Fprintln(os.Stderr, "err:", err)
-		return 1
-	}
-	return 0
-}
-
-// jobSummaryJSON is the --format json shape for one search result: the
-// compact fields a listing needs, no HTML description.
 type jobSummaryJSON struct {
 	ID        string   `json:"id"`
 	Title     string   `json:"title"`
@@ -150,149 +37,127 @@ type jobSummaryJSON struct {
 	URL       string   `json:"url"`
 }
 
-type searchResultJSON struct {
-	Page  int              `json:"page"`
-	Total int              `json:"total"`
-	Jobs  []jobSummaryJSON `json:"jobs"`
-}
+func main() { os.Exit(run()) }
 
-func summarize(j remotefirstjobs.Job) jobSummaryJSON {
-	return jobSummaryJSON{
-		ID:        j.ID,
-		Title:     j.Title,
-		Company:   j.CompanyName,
-		Category:  j.Category,
-		Seniority: j.Seniority,
-		Locations: j.Locations,
-		SalaryMin: j.SalaryMin.Or(0),
-		SalaryMax: j.SalaryMax.Or(0),
-		PostedAt:  j.PublishedAt,
-		URL:       j.URL,
-	}
-}
-
-// searchFlags carries the parsed "search" subcommand flags into runSearch.
-type searchFlags struct {
-	baseURL  string
-	timeout  time.Duration
-	format   string
-	query    string
-	category string
-	page     int
-	limit    int
-}
-
-func runSearch(ctx context.Context, f searchFlags) error {
-	ctx, cancel := context.WithTimeout(ctx, f.timeout)
-	defer cancel()
-
-	client, err := remotefirstjobs.NewClient(f.baseURL)
-	if err != nil {
-		return err
-	}
-
-	params := remotefirstjobs.SearchJobsParams{
-		Page: remotefirstjobs.NewOptInt(f.page),
-	}
-	if f.query != "" {
-		params.Query = remotefirstjobs.NewOptString(f.query)
-	}
-	if f.category != "" {
-		params.Category = remotefirstjobs.NewOptString(f.category)
-	}
-
-	res, err := client.SearchJobs(ctx, params)
-	if err != nil {
-		return err
-	}
-	result, ok := res.(*remotefirstjobs.SearchJobsResult)
-	if !ok {
-		return res.(*remotefirstjobs.Error)
-	}
-
-	shown := result.Jobs
-	if len(shown) > f.limit {
-		shown = shown[:f.limit]
-	}
-	jobs := make([]jobSummaryJSON, len(shown))
-	for i, j := range shown {
-		jobs[i] = summarize(j)
-	}
-
-	if f.format == "json" {
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		return enc.Encode(searchResultJSON{Page: result.Page, Total: result.JobsCount, Jobs: jobs})
-	}
-
-	fmt.Printf("RemoteFirstJobs Report (page %d: %d jobs; showing %d)\n\n", result.Page, result.JobsCount, len(jobs))
-	for i, s := range jobs {
-		fmt.Printf("%d. %s\n", i+1, s.Title)
-		fmt.Printf("Company: %s\n", s.Company)
-		fmt.Printf("Category: %s (%s)\n", s.Category, s.Seniority)
-		if len(s.Locations) > 0 {
-			fmt.Printf("Locations: %v\n", s.Locations)
+func run() int {
+	root, rootFS, timeout, format := cli.NewRoot("remotefirstjobs", "remotefirstjobs [FLAGS] <search|detail> [FLAGS]")
+	baseURL := rootFS.StringLong("base-url", "https://remotefirstjobs.com/api", "RemoteFirstJobs API base URL")
+	withClient := func(ctx context.Context, cmd string, args []string, fn func(context.Context, *remotefirstjobs.Client) error) error {
+		if err := cli.NoArgs(cmd, args); err != nil {
+			return err
 		}
-		if s.SalaryMin > 0 || s.SalaryMax > 0 {
-			fmt.Printf("Salary: %d - %d\n", s.SalaryMin, s.SalaryMax)
+		c, err := remotefirstjobs.NewClient(*baseURL)
+		if err != nil {
+			return err
 		}
-		fmt.Printf("Posted: %s\n", s.PostedAt)
-		fmt.Printf("ID: %s\n", s.ID)
-		fmt.Println()
+		ctx, cancel := context.WithTimeout(ctx, *timeout)
+		defer cancel()
+		return fn(ctx, c)
 	}
-	return nil
+
+	cli.Sub(root, "search",
+		"remotefirstjobs search [--query TEXT] [--category NAME] [--page 0-4] [--limit N] [--format text|json]",
+		"search jobs server-side (newest first, 24h publication delay)",
+		func(fs *ff.FlagSet) func(context.Context, []string) error {
+			query := fs.StringLong("query", "", `full-text search term, e.g. "python" or "react engineer"`)
+			category := fs.StringLong("category", "", `category filter, e.g. "software-development" or "design" (see openapi.yaml for the full list)`)
+			page := fs.IntLong("page", 0, "page number, 0-4 (100 jobs per page)")
+			limit := fs.IntLong("limit", 20, "max results to print out of the fetched page")
+			return func(ctx context.Context, args []string) error {
+				if *page < 0 || *page > 4 {
+					return fmt.Errorf("--page must be between 0 and 4, got %d", *page)
+				}
+				if *limit < 1 {
+					return fmt.Errorf("--limit must be >= 1, got %d", *limit)
+				}
+				return withClient(ctx, "search", args, func(ctx context.Context, c *remotefirstjobs.Client) error {
+					params := remotefirstjobs.SearchJobsParams{Page: remotefirstjobs.NewOptInt(*page)}
+					if *query != "" {
+						params.Query = remotefirstjobs.NewOptString(*query)
+					}
+					if *category != "" {
+						params.Category = remotefirstjobs.NewOptString(*category)
+					}
+					res, err := c.SearchJobs(ctx, params)
+					if err != nil {
+						return err
+					}
+					result, ok := res.(*remotefirstjobs.SearchJobsResult)
+					if !ok {
+						return res.(*remotefirstjobs.Error)
+					}
+					shown := result.Jobs[:min(*limit, len(result.Jobs))]
+					jobs := make([]jobSummaryJSON, len(shown))
+					for i, j := range shown {
+						jobs[i] = jobSummaryJSON{
+							ID:        j.ID,
+							Title:     j.Title,
+							Company:   j.CompanyName,
+							Category:  j.Category,
+							Seniority: j.Seniority,
+							Locations: j.Locations,
+							SalaryMin: j.SalaryMin.Or(0),
+							SalaryMax: j.SalaryMax.Or(0),
+							PostedAt:  j.PublishedAt,
+							URL:       j.URL,
+						}
+					}
+					if *format == "json" {
+						return cli.PrintJSON(map[string]any{
+							"page":  result.Page,
+							"total": result.JobsCount,
+							"jobs":  jobs,
+						})
+					}
+					fmt.Printf("RemoteFirstJobs Report (page %d: %d jobs; showing %d)\n\n", result.Page, result.JobsCount, len(jobs))
+					for i, s := range jobs {
+						fmt.Printf("%d. %s\n", i+1, s.Title)
+						printJobLines(s.Company, s.Category, s.Seniority, s.Locations, s.SalaryMin, s.SalaryMax, s.PostedAt)
+						fmt.Printf("ID: %s\n\n", s.ID)
+					}
+					return nil
+				})
+			}
+		})
+
+	// JSON mode encodes the generated Job as-is — detail is for seeing the whole record.
+	cli.Sub(root, "detail",
+		"remotefirstjobs detail --id JOB-ID [--query TEXT] [--category NAME] [--format text|json]",
+		"print one job in full (resolved by scanning search pages; there is no detail endpoint)",
+		func(fs *ff.FlagSet) func(context.Context, []string) error {
+			jobID := fs.StringLong("id", "", "job id (slug) from a search result")
+			query := fs.StringLong("query", "", "the search term the id was found under (narrows the page scan)")
+			category := fs.StringLong("category", "", "the job's category (narrows the page scan)")
+			return func(ctx context.Context, args []string) error {
+				if *jobID == "" {
+					return errors.New("--id is required (take it from a search result's ID)")
+				}
+				return withClient(ctx, "detail", args, func(ctx context.Context, c *remotefirstjobs.Client) error {
+					j, err := c.FindJob(ctx, *jobID, remotefirstjobs.FindOptions{Query: *query, Category: *category})
+					if err != nil {
+						return err
+					}
+					if *format == "json" {
+						return cli.PrintJSON(*j)
+					}
+					fmt.Println(j.Title)
+					printJobLines(j.CompanyName, j.Category, j.Seniority, j.Locations, j.SalaryMin.Or(0), j.SalaryMax.Or(0), j.PublishedAt)
+					fmt.Printf("URL: %s\n\nDescription:\n%s\n", j.URL, cli.HTMLToText(j.Description))
+					return nil
+				})
+			}
+		})
+
+	return cli.Run(root, "search or detail")
 }
 
-// detailFlags carries the parsed "detail" subcommand flags into runDetail.
-type detailFlags struct {
-	baseURL string
-	timeout time.Duration
-	format  string
-	jobID   string
-	opts    remotefirstjobs.FindOptions
-}
-
-func runDetail(ctx context.Context, f detailFlags) error {
-	ctx, cancel := context.WithTimeout(ctx, f.timeout)
-	defer cancel()
-
-	client, err := remotefirstjobs.NewClient(f.baseURL)
-	if err != nil {
-		return err
+func printJobLines(company, category, seniority string, locs []string, minSal, maxSal int, posted string) {
+	fmt.Printf("Company: %s\nCategory: %s (%s)\n", company, category, seniority)
+	if len(locs) > 0 {
+		fmt.Printf("Locations: %v\n", locs)
 	}
-
-	job, err := client.FindJob(ctx, f.jobID, f.opts)
-	if err != nil {
-		return err
+	if minSal > 0 || maxSal > 0 {
+		fmt.Printf("Salary: %d - %d\n", minSal, maxSal)
 	}
-	return printDetail(*job, f.format)
-}
-
-// printDetail renders one full job. JSON mode encodes the generated Job
-// as-is — detail is for seeing the whole record.
-func printDetail(j remotefirstjobs.Job, format string) error {
-	if format == "json" {
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		return enc.Encode(j)
-	}
-
-	fmt.Println(j.Title)
-	fmt.Printf("Company: %s\n", j.CompanyName)
-	fmt.Printf("Category: %s (%s)\n", j.Category, j.Seniority)
-	if len(j.Locations) > 0 {
-		fmt.Printf("Locations: %v\n", j.Locations)
-	}
-	if min, max := j.SalaryMin.Or(0), j.SalaryMax.Or(0); min > 0 || max > 0 {
-		fmt.Printf("Salary: %d - %d\n", min, max)
-	}
-	fmt.Printf("Posted: %s\n", j.PublishedAt)
-	fmt.Printf("URL: %s\n", j.URL)
-
-	rendered, err := html2text.FromString(j.Description, html2text.Options{})
-	if err != nil {
-		rendered = j.Description
-	}
-	fmt.Printf("\nDescription:\n%s\n", rendered)
-	return nil
+	fmt.Printf("Posted: %s\n", posted)
 }

@@ -7,90 +7,50 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// fixtureJobs decodes the captured dump once per test via the mock server,
-// so filter expectations stay pinned to real data.
-func fixtureJobs(t *testing.T) []Job {
-	t.Helper()
+func TestFilterJobsAndFindBySerial(t *testing.T) {
 	srv := NewMockServer()
 	defer srv.Close()
-
-	client, err := NewClient(srv.URL)
+	c, err := NewClient(srv.URL)
 	require.NoError(t, err)
-	res, err := client.ListJobs(t.Context())
+	res, err := c.ListJobs(t.Context())
 	require.NoError(t, err)
-	return res.GetJobResult()
-}
+	jobs := res.GetJobResult()
 
-func TestFilterJobs(t *testing.T) {
-	jobs := fixtureJobs(t)
+	for _, tc := range []struct {
+		name      string
+		opts      FilterOptions
+		wantLen   int
+		firstCode string
+	}{
+		{"all", FilterOptions{}, 239, ""},
+		{"title", FilterOptions{Keyword: "伺服器"}, 68, "J0106"},
+		{"requirements", FilterOptions{Keyword: "多益"}, 48, "J0106"},
+		{"location", FilterOptions{LocationIDs: []string{"3"}}, 173, ""},
+		{"category", FilterOptions{CategoryIDs: []string{"1"}}, 29, ""},
+		{"categories OR", FilterOptions{CategoryIDs: []string{"1", "2"}}, 62, ""},
+		{"AND", FilterOptions{Keyword: "伺服器", LocationIDs: []string{"3"}}, 53, ""},
+		{"no match", FilterOptions{Keyword: "this keyword does not exist anywhere"}, 0, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := FilterJobs(jobs, tc.opts)
+			require.Len(t, got, tc.wantLen)
+			if tc.firstCode != "" {
+				assert.Equal(t, tc.firstCode, got[0].GetJobCode())
+			}
+		})
+	}
+	assert.NotEmpty(t, FilterJobs(jobs, FilterOptions{Keyword: "SOFTWARE ENGINEER"}))
+	assert.Greater(t, len(FilterJobs(jobs, FilterOptions{LocationIDs: []string{"3", "0"}})), 173)
 
-	t.Run("zero options return everything", func(t *testing.T) {
-		assert.Len(t, FilterJobs(jobs, FilterOptions{}), 239)
-	})
+	j, ok := FindBySerial(jobs, "106")
+	require.True(t, ok)
+	assert.Equal(t, "J0106", j.GetJobCode())
+	assert.Equal(t, "雲端伺服器硬體設計", j.GetTitle())
 
-	t.Run("keyword matches title", func(t *testing.T) {
-		got := FilterJobs(jobs, FilterOptions{Keyword: "伺服器"})
-		require.Len(t, got, 68)
-		assert.Equal(t, "J0106", got[0].GetJobCode())
-	})
+	j, ok = FindBySerial(jobs, "2194")
+	require.True(t, ok)
+	assert.True(t, j.GetRequirements().IsNull())
 
-	t.Run("keyword matches requirements, including nil-safe rows", func(t *testing.T) {
-		got := FilterJobs(jobs, FilterOptions{Keyword: "多益"})
-		require.Len(t, got, 48)
-		assert.Equal(t, "J0106", got[0].GetJobCode())
-	})
-
-	t.Run("keyword is case-insensitive", func(t *testing.T) {
-		got := FilterJobs(jobs, FilterOptions{Keyword: "SOFTWARE ENGINEER"})
-		assert.NotEmpty(t, got)
-	})
-
-	t.Run("location ids narrow to a single location", func(t *testing.T) {
-		assert.Len(t, FilterJobs(jobs, FilterOptions{LocationIDs: []string{"3"}}), 173)
-	})
-
-	t.Run("location ids are a set (OR within the set)", func(t *testing.T) {
-		single := FilterJobs(jobs, FilterOptions{LocationIDs: []string{"3"}})
-		union := FilterJobs(jobs, FilterOptions{LocationIDs: []string{"3", "0"}})
-		assert.Greater(t, len(union), len(single))
-	})
-
-	t.Run("category ids narrow to a single category", func(t *testing.T) {
-		assert.Len(t, FilterJobs(jobs, FilterOptions{CategoryIDs: []string{"1"}}), 29)
-	})
-
-	t.Run("category ids are a set (OR within the set)", func(t *testing.T) {
-		assert.Len(t, FilterJobs(jobs, FilterOptions{CategoryIDs: []string{"1", "2"}}), 62)
-	})
-
-	t.Run("fields AND together", func(t *testing.T) {
-		got := FilterJobs(jobs, FilterOptions{Keyword: "伺服器", LocationIDs: []string{"3"}})
-		assert.Len(t, got, 53)
-	})
-
-	t.Run("no match returns nil, not the whole dump", func(t *testing.T) {
-		assert.Empty(t, FilterJobs(jobs, FilterOptions{Keyword: "this keyword does not exist anywhere"}))
-	})
-}
-
-func TestFindBySerial(t *testing.T) {
-	jobs := fixtureJobs(t)
-
-	t.Run("hit", func(t *testing.T) {
-		j, ok := FindBySerial(jobs, "106")
-		require.True(t, ok)
-		assert.Equal(t, "J0106", j.GetJobCode())
-		assert.Equal(t, "雲端伺服器硬體設計", j.GetTitle())
-	})
-
-	t.Run("hit with nil requirements", func(t *testing.T) {
-		j, ok := FindBySerial(jobs, "2194")
-		require.True(t, ok)
-		assert.True(t, j.GetRequirements().IsNull())
-	})
-
-	t.Run("miss", func(t *testing.T) {
-		_, ok := FindBySerial(jobs, "no-such-serial")
-		assert.False(t, ok)
-	})
+	_, ok = FindBySerial(jobs, "no-such-serial")
+	assert.False(t, ok)
 }

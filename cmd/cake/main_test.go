@@ -9,20 +9,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestBuildSearchRequestUnfilteredByDefault(t *testing.T) {
+func TestBuildSearchRequest(t *testing.T) {
 	got, err := buildSearchRequest(searchFlags{keyword: "Golang", sort: "popularity", perPage: 10})
 	require.NoError(t, err)
-
-	want := cake.JobSearchRequest{
+	assert.Equal(t, cake.JobSearchRequest{
 		Query:   "Golang",
 		SortBy:  cake.JobSearchRequestSortByPopularity,
 		PerPage: cake.NewOptInt(10),
-	}
-	assert.Equal(t, want, got)
-}
+	}, got)
 
-func TestBuildSearchRequestResolvesAllFilters(t *testing.T) {
-	got, err := buildSearchRequest(searchFlags{
+	all, err := buildSearchRequest(searchFlags{
 		keyword:        "Golang",
 		sort:           "latest",
 		page:           2,
@@ -45,8 +41,7 @@ func TestBuildSearchRequestResolvesAllFilters(t *testing.T) {
 		techLabels:     []string{"go"},
 	})
 	require.NoError(t, err)
-
-	want := cake.JobSearchRequest{
+	assert.Equal(t, cake.JobSearchRequest{
 		Query:   "Golang",
 		SortBy:  cake.JobSearchRequestSortByLatest,
 		Page:    cake.NewOptInt(2),
@@ -73,25 +68,16 @@ func TestBuildSearchRequestResolvesAllFilters(t *testing.T) {
 				TechLabels:        []string{"go"},
 			}),
 		},
-	}
-	assert.Equal(t, want, got)
-}
+	}, all)
 
-func TestBuildSearchRequestUnknownJobType(t *testing.T) {
-	_, err := buildSearchRequest(searchFlags{sort: "popularity", jobTypes: []string{"bogus"}})
-	require.ErrorContains(t, err, "--job-type")
-}
-
-func TestBuildSearchRequestUnknownCompanySize(t *testing.T) {
-	_, err := buildSearchRequest(searchFlags{sort: "popularity", companySizes: []string{"bogus"}})
-	require.ErrorContains(t, err, "--company-size")
-}
-
-func TestBuildSearchRequestZeroPagesLeftUnset(t *testing.T) {
-	got, err := buildSearchRequest(searchFlags{sort: "popularity"})
+	zero, err := buildSearchRequest(searchFlags{sort: "popularity"})
 	require.NoError(t, err)
-	assert.False(t, got.Page.Set)
-	assert.False(t, got.PerPage.Set)
+	assert.False(t, zero.Page.Set || zero.PerPage.Set)
+
+	_, err = buildSearchRequest(searchFlags{sort: "popularity", jobTypes: []string{"bogus"}})
+	require.ErrorContains(t, err, "--job-type")
+	_, err = buildSearchRequest(searchFlags{sort: "popularity", companySizes: []string{"bogus"}})
+	require.ErrorContains(t, err, "--company-size")
 }
 
 func TestWriteReportIncludesEveryJobDetail(t *testing.T) {
@@ -109,11 +95,8 @@ func TestWriteReportIncludesEveryJobDetail(t *testing.T) {
 		"go-engineer":      {Path: cake.NewNilString("go-engineer"), Title: cake.NewNilString("Go Engineer"), Description: cake.NewNilString("<p>Build Go services</p>"), Requirements: cake.NewNilString("<p>Go</p>")},
 		"backend-engineer": {Path: cake.NewNilString("backend-engineer"), Title: cake.NewNilString("Backend Engineer"), Description: cake.NewNilString("<p>Build APIs</p>"), Requirements: cake.NewNilString("")},
 	}
-
 	var buf bytes.Buffer
 	writeReport(&buf, "Golang", search, details)
-	got := buf.String()
-
 	for _, want := range []string{
 		"Cake Jobs Report",
 		"Keyword: Golang",
@@ -124,6 +107,6 @@ func TestWriteReportIncludesEveryJobDetail(t *testing.T) {
 		"[backend-engineer] Backend Engineer",
 		"Build APIs",
 	} {
-		assert.Contains(t, got, want)
+		assert.Contains(t, buf.String(), want)
 	}
 }

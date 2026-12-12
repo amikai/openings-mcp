@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"slices"
@@ -29,49 +30,16 @@ import (
 	"github.com/amikai/openings-mcp/internal/provider/mokahr"
 )
 
-// providerOrder fixes the --provider default and the report's grouping order.
-var providerOrder = []string{
-	"adp_myjobs",
-	"ashby",
-	"avature",
-	"bamboohr",
-	"dayforce",
-	"eightfold",
-	"engage",
-	"greenhouse",
-	"herp",
-	"hrmos",
-	"icims",
-	"join",
-	"lever",
-	"mokahr",
-	"oracle",
-	"recruitee",
-	"rippling",
-	"smartrecruiters",
-	"successfactors",
-	"teamtailor",
-	"ultipro",
-	"workable",
-	"workday",
-}
-
 // Result statuses. ERROR covers every failed search — a stale identifier
 // (upstream 404) and a transient failure (timeout, 5xx) alike.
 // DETAIL_ERROR means the search succeeded but the follow-up Detail probe
 // on a sampled job failed — usually a detail-template divergence the
 // search path never exercises. Detail carries the error message either way.
-const (
-	statusOK          = "OK"
-	statusError       = "ERROR"
-	statusDetailError = "DETAIL_ERROR"
-)
+const statusOK, statusError, statusDetailError = "OK", "ERROR", "DETAIL_ERROR"
 
-// check is one roster entry to verify against its adapter.
 type check struct {
-	adapter ats.Adapter
-	company string
-	slug    string
+	adapter       ats.Adapter
+	company, slug string
 }
 
 // result is one classified check: OK and DETAIL_ERROR carry the company's
@@ -86,35 +54,99 @@ type result struct {
 	Detail   string `json:"detail,omitempty"`
 }
 
-func main() {
-	os.Exit(runMain())
+var adapterBuilders = map[string]func(*http.Client) (ats.Adapter, error){
+	"adp_myjobs": func(hc *http.Client) (ats.Adapter, error) { return ats.NewADPMyJobsAdapter(hc, nil), nil },
+	"ashby": func(hc *http.Client) (ats.Adapter, error) {
+		return ats.NewAshbyAdapter("https://api.ashbyhq.com", hc, nil)
+	},
+	"avature":  func(hc *http.Client) (ats.Adapter, error) { return ats.NewAvatureAdapter(hc), nil },
+	"bamboohr": func(hc *http.Client) (ats.Adapter, error) { return ats.NewBambooHRAdapter(hc, nil), nil },
+	"dayforce": func(hc *http.Client) (ats.Adapter, error) {
+		return ats.NewDayforceAdapter("https://jobs.dayforcehcm.com", hc)
+	},
+	// Eightfold's edge 403s Go's default User-Agent instead of
+	// returning JSON, so it gets its own client rather than hc.
+	"eightfold": func(*http.Client) (ats.Adapter, error) {
+		return ats.NewEightfoldAdapter(&http.Client{Transport: eightfold.BrowserTransport{}}), nil
+	},
+	"engage": func(hc *http.Client) (ats.Adapter, error) { return ats.NewEngageAdapter(hc, nil), nil },
+	"greenhouse": func(hc *http.Client) (ats.Adapter, error) {
+		return ats.NewGreenhouseAdapter("https://boards-api.greenhouse.io/v1", hc, nil)
+	},
+	"herp": func(hc *http.Client) (ats.Adapter, error) { return ats.NewHerpAdapter(hc, nil), nil },
+	"hrmos": func(hc *http.Client) (ats.Adapter, error) {
+		return ats.NewHrmosAdapter("https://hrmos.co", hc, nil), nil
+	},
+	"icims": func(hc *http.Client) (ats.Adapter, error) { return ats.NewICIMSAdapter(hc), nil },
+	"join": func(hc *http.Client) (ats.Adapter, error) {
+		return ats.NewJoinAdapter("https://join.com", hc, nil), nil
+	},
+	"lever": func(hc *http.Client) (ats.Adapter, error) {
+		return ats.NewLeverAdapter("https://api.lever.co", hc, nil)
+	},
+	"mokahr":    func(hc *http.Client) (ats.Adapter, error) { return ats.NewMokaHRAdapter(mokahr.DefaultBaseURL, hc) },
+	"oracle":    func(hc *http.Client) (ats.Adapter, error) { return ats.NewOracleAdapter(hc), nil },
+	"recruitee": func(hc *http.Client) (ats.Adapter, error) { return ats.NewRecruiteeAdapter(hc, nil), nil },
+	"rippling": func(hc *http.Client) (ats.Adapter, error) {
+		return ats.NewRipplingAdapter("https://api.rippling.com/platform/api/ats/v1", hc, nil)
+	},
+	"smartrecruiters": func(hc *http.Client) (ats.Adapter, error) {
+		return ats.NewSmartRecruitersAdapter("https://api.smartrecruiters.com", hc)
+	},
+	"successfactors": func(hc *http.Client) (ats.Adapter, error) { return ats.NewSuccessFactorsAdapter(hc), nil },
+	"teamtailor":     func(hc *http.Client) (ats.Adapter, error) { return ats.NewTeamtailorAdapter(hc, nil), nil },
+	"ultipro":        func(hc *http.Client) (ats.Adapter, error) { return ats.NewUltiProAdapter(hc), nil },
+	"workable": func(hc *http.Client) (ats.Adapter, error) {
+		return ats.NewWorkableAdapter("https://apply.workable.com", hc)
+	},
+	"workday": func(hc *http.Client) (ats.Adapter, error) { return ats.NewWorkdayAdapter(hc), nil },
 }
+
+// providerOrder fixes the --provider default and the report's grouping order.
+var providerOrder = slices.Sorted(maps.Keys(adapterBuilders))
+
+func main() { os.Exit(runMain()) }
 
 func runMain() int {
 	fs := ff.NewFlagSet("verify-companies")
-	var (
-		providers = fs.StringLong(
-			"provider",
-			strings.Join(providerOrder, ","),
-			"comma-separated subset of "+strings.Join(providerOrder, ","),
-		)
-		timeout     = fs.DurationLong("timeout", 300*time.Second, "per-request timeout")
-		concurrency = fs.IntLong("concurrency", 8, "number of concurrent checks")
-		format      = fs.StringEnumLong("format", "output format", "text", "json")
-	)
+	all := strings.Join(providerOrder, ",")
+	providers := fs.StringLong("provider", all, "comma-separated subset of "+all)
+	timeout := fs.DurationLong("timeout", 300*time.Second, "per-request timeout")
+	concurrency := fs.IntLong("concurrency", 8, "number of concurrent checks")
+	format := fs.StringEnumLong("format", "output format", "text", "json")
 
-	var errorCount int
 	cmd := &ff.Command{
 		Name:  "verify-companies",
 		Usage: "verify-companies [--provider LIST] [--timeout D] [--concurrency N] [--format text|json]",
 		Flags: fs,
-		Exec: func(ctx context.Context, args []string) error {
-			var err error
-			errorCount, err = run(ctx, *providers, *timeout, *concurrency, *format)
-			return err
+		Exec: func(ctx context.Context, _ []string) error {
+			names, err := parseProviders(*providers)
+			if err != nil {
+				return err
+			}
+			if *concurrency < 1 {
+				return fmt.Errorf("--concurrency must be at least 1, got %d", *concurrency)
+			}
+			adapters, err := buildAdapters(names)
+			if err != nil {
+				return err
+			}
+			var checks []check
+			for _, a := range adapters {
+				for _, c := range a.Roster() {
+					checks = append(checks, check{adapter: a, company: c.Name, slug: c.Slug})
+				}
+			}
+			results := runChecks(ctx, checks, *timeout, *concurrency)
+			if err := printResults(*format, results); err != nil {
+				return err
+			}
+			if _, errs, _ := tally(results); errs > 0 {
+				return errChecksFailed
+			}
+			return nil
 		},
 	}
-
 	if err := cmd.Parse(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, ffhelp.Command(cmd))
 		if errors.Is(err, ff.ErrHelp) {
@@ -123,138 +155,44 @@ func runMain() int {
 		fmt.Fprintln(os.Stderr, "err:", err)
 		return 1
 	}
-
 	if err := cmd.Run(context.Background()); err != nil {
-		fmt.Fprintln(os.Stderr, "err:", err)
-		return 1
-	}
-	if errorCount > 0 {
+		if !errors.Is(err, errChecksFailed) {
+			fmt.Fprintln(os.Stderr, "err:", err)
+		}
 		return 1
 	}
 	return 0
 }
 
-func run(ctx context.Context, providerList string, timeout time.Duration, concurrency int, format string) (errs int, err error) {
-	names, err := parseProviders(providerList)
-	if err != nil {
-		return 0, err
-	}
-	if concurrency < 1 {
-		return 0, fmt.Errorf("--concurrency must be at least 1, got %d", concurrency)
-	}
-
-	adapters, err := buildAdapters(names)
-	if err != nil {
-		return 0, err
-	}
-	results := runChecks(ctx, buildChecks(adapters), timeout, concurrency)
-
-	if format == "json" {
-		err = printJSON(results)
-	} else {
-		printText(results)
-	}
-	_, errs, _ = tally(results)
-	return errs, err
-}
+var errChecksFailed = errors.New("checks failed")
 
 // parseProviders validates the --provider list and returns it in
 // providerOrder so the report grouping is stable regardless of input order.
 func parseProviders(list string) ([]string, error) {
-	selected := make(map[string]bool)
+	selected := make(map[string]struct{})
 	for name := range strings.SplitSeq(list, ",") {
 		name = strings.ToLower(strings.TrimSpace(name))
-		if !slices.Contains(providerOrder, name) {
+		if _, ok := adapterBuilders[name]; !ok {
 			return nil, fmt.Errorf("unknown provider %q (want any of %s)", name, strings.Join(providerOrder, ", "))
 		}
-		selected[name] = true
+		selected[name] = struct{}{}
 	}
-	var names []string
-	for _, name := range providerOrder {
-		if selected[name] {
-			names = append(names, name)
-		}
-	}
-	return names, nil
+	return slices.Sorted(maps.Keys(selected)), nil
 }
 
 // buildAdapters constructs the selected adapters with the same base URLs
 // cmd/openings-mcp/main.go uses.
 func buildAdapters(names []string) ([]ats.Adapter, error) {
 	hc := &http.Client{}
-	var adapters []ats.Adapter
+	adapters := make([]ats.Adapter, 0, len(names))
 	for _, name := range names {
-		var (
-			a   ats.Adapter
-			err error
-		)
-		switch name {
-		case "adp_myjobs":
-			a = ats.NewADPMyJobsAdapter(hc, nil)
-		case "ashby":
-			a, err = ats.NewAshbyAdapter("https://api.ashbyhq.com", hc, nil)
-		case "avature":
-			a = ats.NewAvatureAdapter(hc)
-		case "bamboohr":
-			a = ats.NewBambooHRAdapter(hc, nil)
-		case "dayforce":
-			a, err = ats.NewDayforceAdapter("https://jobs.dayforcehcm.com", hc)
-		case "eightfold":
-			// Eightfold's edge 403s Go's default User-Agent instead of
-			// returning JSON, so it gets its own client rather than hc.
-			a = ats.NewEightfoldAdapter(&http.Client{Transport: eightfold.BrowserTransport{}})
-		case "engage":
-			a = ats.NewEngageAdapter(hc, nil)
-		case "greenhouse":
-			a, err = ats.NewGreenhouseAdapter("https://boards-api.greenhouse.io/v1", hc, nil)
-		case "herp":
-			a = ats.NewHerpAdapter(hc, nil)
-		case "hrmos":
-			a = ats.NewHrmosAdapter("https://hrmos.co", hc, nil)
-		case "icims":
-			a = ats.NewICIMSAdapter(hc)
-		case "join":
-			a = ats.NewJoinAdapter("https://join.com", hc, nil)
-		case "lever":
-			a, err = ats.NewLeverAdapter("https://api.lever.co", hc, nil)
-		case "mokahr":
-			a, err = ats.NewMokaHRAdapter(mokahr.DefaultBaseURL, hc)
-		case "oracle":
-			a = ats.NewOracleAdapter(hc)
-		case "recruitee":
-			a = ats.NewRecruiteeAdapter(hc, nil)
-		case "rippling":
-			a, err = ats.NewRipplingAdapter("https://api.rippling.com/platform/api/ats/v1", hc, nil)
-		case "smartrecruiters":
-			a, err = ats.NewSmartRecruitersAdapter("https://api.smartrecruiters.com", hc)
-		case "successfactors":
-			a = ats.NewSuccessFactorsAdapter(hc)
-		case "teamtailor":
-			a = ats.NewTeamtailorAdapter(hc, nil)
-		case "ultipro":
-			a = ats.NewUltiProAdapter(hc)
-		case "workable":
-			a, err = ats.NewWorkableAdapter("https://apply.workable.com", hc)
-		case "workday":
-			a = ats.NewWorkdayAdapter(hc)
-		}
+		a, err := adapterBuilders[name](hc)
 		if err != nil {
 			return nil, fmt.Errorf("build %s adapter: %w", name, err)
 		}
 		adapters = append(adapters, a)
 	}
 	return adapters, nil
-}
-
-// buildChecks flattens the adapters' rosters into checks, in roster order.
-func buildChecks(adapters []ats.Adapter) []check {
-	var checks []check
-	for _, a := range adapters {
-		for _, c := range a.Roster() {
-			checks = append(checks, check{adapter: a, company: c.Name, slug: c.Slug})
-		}
-	}
-	return checks
 }
 
 // runChecks executes checks through a worker pool of size concurrency and
@@ -264,9 +202,7 @@ func buildChecks(adapters []ats.Adapter) []check {
 // raising overall concurrency past the user-requested limit.
 func runChecks(ctx context.Context, checks []check, timeout time.Duration, concurrency int) []result {
 	results := make([]result, len(checks))
-	sem := make(chan struct{}, concurrency)
-	recruiteeCap := min(2, concurrency)
-	recruiteeSem := make(chan struct{}, recruiteeCap)
+	sem, recruiteeSem := make(chan struct{}, concurrency), make(chan struct{}, min(2, concurrency))
 	var wg sync.WaitGroup
 	for i, c := range checks {
 		wg.Go(func() {
@@ -295,46 +231,42 @@ func runChecks(ctx context.Context, checks []check, timeout time.Duration, concu
 // path cannot be verified. Each of the two requests gets its own timeout.
 func (c check) do(ctx context.Context, timeout time.Duration) result {
 	r := result{Provider: c.adapter.Name(), Company: c.company, Slug: c.slug}
-
-	res, err := c.search(ctx, timeout)
+	sCtx, sCancel := context.WithTimeout(ctx, timeout)
+	res, err := c.adapter.Search(sCtx, c.slug, ats.SearchParams{Page: 1})
+	sCancel()
 	if err != nil {
 		r.Status, r.Detail = statusError, err.Error()
 		return r
 	}
-	r.Status = statusOK
-	r.Jobs = res.TotalCount
-
+	r.Status, r.Jobs = statusOK, res.TotalCount
 	switch {
 	case len(res.Jobs) > 0:
 		jobID := res.Jobs[0].JobID
-		if err := c.probeDetail(ctx, timeout, jobID); err != nil {
-			r.Status = statusDetailError
-			r.Detail = fmt.Sprintf("detail %s: %s", jobID, err)
+		dCtx, dCancel := context.WithTimeout(ctx, timeout)
+		_, err := c.adapter.Detail(dCtx, c.slug, jobID)
+		dCancel()
+		if err != nil {
+			r.Status, r.Detail = statusDetailError, fmt.Sprintf("detail %s: %s", jobID, err)
 		}
 	case res.TotalCount > 0:
-		r.Status = statusDetailError
-		r.Detail = fmt.Sprintf("search reported %d jobs but page 1 carried no probeable job", res.TotalCount)
+		r.Status, r.Detail = statusDetailError, fmt.Sprintf("search reported %d jobs but page 1 carried no probeable job", res.TotalCount)
 	}
 	return r
 }
 
-func (c check) search(ctx context.Context, timeout time.Duration) (*ats.SearchResult, error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	return c.adapter.Search(ctx, c.slug, ats.SearchParams{Page: 1})
-}
-
-func (c check) probeDetail(ctx context.Context, timeout time.Duration, jobID string) error {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	_, err := c.adapter.Detail(ctx, c.slug, jobID)
-	return err
-}
-
-// printText writes one line per entry plus a summary. Jobs is shown
+// Text output writes one line per entry plus a summary. Jobs is shown
 // whenever the search succeeded (OK and DETAIL_ERROR); Detail only for
 // failures, where it explains which request failed and why.
-func printText(results []result) {
+func printResults(format string, results []result) error {
+	ok, errs, zero := tally(results)
+	if format == "json" {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(struct {
+			Results []result       `json:"results"`
+			Summary map[string]int `json:"summary"`
+		}{results, map[string]int{"ok": ok, "error": errs, "zero_job": zero}})
+	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	for _, r := range results {
 		jobs, detail := "", r.Detail
@@ -347,22 +279,8 @@ func printText(results []result) {
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", r.Status, r.Provider, r.Company, r.Slug, jobs, detail)
 	}
 	w.Flush()
-	ok, errs, zero := tally(results)
 	fmt.Printf("\ntotal %d: ok %d, error %d, zero-job %d\n", len(results), ok, errs, zero)
-}
-
-func printJSON(results []result) error {
-	ok, errs, zero := tally(results)
-	out := struct {
-		Results []result       `json:"results"`
-		Summary map[string]int `json:"summary"`
-	}{
-		Results: results,
-		Summary: map[string]int{"ok": ok, "error": errs, "zero_job": zero},
-	}
-	enc := json.NewEncoder(os.Stdout)
-	enc.SetIndent("", "  ")
-	return enc.Encode(out)
+	return nil
 }
 
 // tally counts results per status; zero counts the OK entries whose board
@@ -374,9 +292,9 @@ func tally(results []result) (ok, errs, zero int) {
 			if r.Jobs == 0 {
 				zero++
 			}
-			continue
+		} else {
+			errs++
 		}
-		errs++
 	}
 	return ok, errs, zero
 }

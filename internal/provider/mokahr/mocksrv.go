@@ -1,10 +1,12 @@
 package mokahr
 
 import (
-	_ "embed"
+	"embed"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+
+	"github.com/amikai/openings-mcp/internal/provider/mockhttp"
 )
 
 // Identifiers the fixtures were captured against, so tests and the ATS
@@ -39,104 +41,12 @@ const (
 	MockTotal = 35
 )
 
-//go:embed testdata/jobs_rsp.json
-var mockJobsRsp []byte
+//go:embed testdata/*.json
+var mockFS embed.FS
 
-//go:embed testdata/jobs_page2_rsp.json
-var mockJobsPage2Rsp []byte
-
-//go:embed testdata/jobs_end_rsp.json
-var mockJobsEndRsp []byte
-
-//go:embed testdata/jobs_keyword_rsp.json
-var mockJobsKeywordRsp []byte
-
-//go:embed testdata/jobs_unknown_site_rsp.json
-var mockJobsUnknownSiteRsp []byte
-
-//go:embed testdata/job_rsp.json
-var mockJobRsp []byte
-
-//go:embed testdata/job_not_found_rsp.json
-var mockJobNotFoundRsp []byte
-
-//go:embed testdata/filter_aggregations_rsp.json
-var mockFilterAggregationsRsp []byte
-
-//go:embed testdata/jobs_no_locations_rsp.json
-var mockJobsNoLocationsRsp []byte
-
-//go:embed testdata/filter_aggregations_empty_rsp.json
-var mockFilterAggregationsEmptyRsp []byte
-
-//go:embed testdata/jobs_filtered_rsp.json
-var mockJobsFilteredRsp []byte
-
-//go:embed testdata/jobs_zero_total_rsp.json
-var mockJobsZeroTotalRsp []byte
-
-// NewMockServer returns an httptest.Server replaying the captured MokaHR
-// fixtures, so tests never hit the live API. The fixtures are stored exactly
-// as MokaHR sent them — still obfuscated — so a client talking to this server
-// exercises the real deobfuscation path.
-//
-// Every endpoint is a POST to a fixed path, so requests are routed on their
-// body rather than on the URL.
-func NewMockServer() *httptest.Server {
-	mux := http.NewServeMux()
-
-	mux.HandleFunc("POST /api/outer/ats-apply/website/jobs/v2", func(w http.ResponseWriter, r *http.Request) {
-		req := decodeMockRequest(r)
-		switch {
-		case req.OrgID == MockNoLocationOrgID && req.SiteID == MockNoLocationSiteID:
-			writeMockJSON(w, mockJobsNoLocationsRsp)
-		case req.OrgID == MockOrgID && req.SiteID == MockZeroTotalSiteID && req.Offset == 0:
-			writeMockJSON(w, mockJobsZeroTotalRsp)
-		case req.OrgID == MockOrgID && req.SiteID == MockZeroTotalSiteID:
-			// Later offsets reuse the ordinary captures, so a caller that
-			// keeps reading past the useless total finds a real second page.
-			if req.Offset >= 2*MockPageSize {
-				writeMockJSON(w, mockJobsEndRsp)
-			} else {
-				writeMockJSON(w, mockJobsPage2Rsp)
-			}
-		case req.OrgID != MockOrgID || req.SiteID != MockSiteID:
-			writeMockJSON(w, mockJobsUnknownSiteRsp)
-		case len(req.LocationIDs) > 0 || len(req.ZhinengIDs) > 0:
-			writeMockJSON(w, mockJobsFilteredRsp)
-		case req.Keyword != "":
-			writeMockJSON(w, mockJobsKeywordRsp)
-		case req.Offset >= 2*MockPageSize:
-			writeMockJSON(w, mockJobsEndRsp)
-		case req.Offset >= MockPageSize:
-			writeMockJSON(w, mockJobsPage2Rsp)
-		default:
-			writeMockJSON(w, mockJobsRsp)
-		}
-	})
-
-	mux.HandleFunc("POST /api/outer/ats-apply/website/job", func(w http.ResponseWriter, r *http.Request) {
-		req := decodeMockRequest(r)
-		if req.OrgID != MockOrgID || req.SiteID != MockSiteID || req.JobID != MockJobID {
-			writeMockJSON(w, mockJobNotFoundRsp)
-			return
-		}
-		writeMockJSON(w, mockJobRsp)
-	})
-
-	mux.HandleFunc("POST /api/outer/ats-apply/website/jobs/v2/filterFieldsAggregations", func(w http.ResponseWriter, r *http.Request) {
-		req := decodeMockRequest(r)
-		switch {
-		case req.OrgID == MockNoLocationOrgID && req.SiteID == MockNoLocationSiteID:
-			writeMockJSON(w, mockFilterAggregationsEmptyRsp)
-		case req.OrgID != MockOrgID || req.SiteID != MockSiteID:
-			writeMockJSON(w, mockJobsUnknownSiteRsp)
-		default:
-			writeMockJSON(w, mockFilterAggregationsRsp)
-		}
-	})
-
-	return httptest.NewServer(mux)
+func writeMock(w http.ResponseWriter, file string) {
+	b, _ := mockFS.ReadFile("testdata/" + file)
+	mockhttp.WriteJSONUTF8(w, http.StatusOK, b)
 }
 
 // mockRequest is the union of the request fields the mock routes on.
@@ -150,13 +60,64 @@ type mockRequest struct {
 	ZhinengIDs  []int  `json:"zhinengIds"`
 }
 
-func decodeMockRequest(r *http.Request) mockRequest {
-	var req mockRequest
-	_ = json.NewDecoder(r.Body).Decode(&req)
-	return req
-}
-
-func writeMockJSON(w http.ResponseWriter, data []byte) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Write(data)
+// NewMockServer returns an httptest.Server replaying the captured MokaHR
+// fixtures, so tests never hit the live API. The fixtures are stored exactly
+// as MokaHR sent them — still obfuscated — so a client talking to this server
+// exercises the real deobfuscation path.
+//
+// Every endpoint is a POST to a fixed path, so requests are routed on their
+// body rather than on the URL.
+func NewMockServer() *httptest.Server {
+	decode := func(r *http.Request) (req mockRequest) {
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		return req
+	}
+	return mockhttp.Server(map[string]http.HandlerFunc{
+		"POST /api/outer/ats-apply/website/jobs/v2": func(w http.ResponseWriter, r *http.Request) {
+			req := decode(r)
+			switch {
+			case req.OrgID == MockNoLocationOrgID && req.SiteID == MockNoLocationSiteID:
+				writeMock(w, "jobs_no_locations_rsp.json")
+			case req.OrgID == MockOrgID && req.SiteID == MockZeroTotalSiteID && req.Offset == 0:
+				writeMock(w, "jobs_zero_total_rsp.json")
+			// Later offsets reuse the ordinary captures, so a caller that
+			// keeps reading past the useless total finds a real second page.
+			case req.OrgID == MockOrgID && req.SiteID == MockZeroTotalSiteID && req.Offset >= 2*MockPageSize:
+				writeMock(w, "jobs_end_rsp.json")
+			case req.OrgID == MockOrgID && req.SiteID == MockZeroTotalSiteID:
+				writeMock(w, "jobs_page2_rsp.json")
+			case req.OrgID != MockOrgID || req.SiteID != MockSiteID:
+				writeMock(w, "jobs_unknown_site_rsp.json")
+			case len(req.LocationIDs) > 0 || len(req.ZhinengIDs) > 0:
+				writeMock(w, "jobs_filtered_rsp.json")
+			case req.Keyword != "":
+				writeMock(w, "jobs_keyword_rsp.json")
+			case req.Offset >= 2*MockPageSize:
+				writeMock(w, "jobs_end_rsp.json")
+			case req.Offset >= MockPageSize:
+				writeMock(w, "jobs_page2_rsp.json")
+			default:
+				writeMock(w, "jobs_rsp.json")
+			}
+		},
+		"POST /api/outer/ats-apply/website/job": func(w http.ResponseWriter, r *http.Request) {
+			req := decode(r)
+			if req.OrgID != MockOrgID || req.SiteID != MockSiteID || req.JobID != MockJobID {
+				writeMock(w, "job_not_found_rsp.json")
+				return
+			}
+			writeMock(w, "job_rsp.json")
+		},
+		"POST /api/outer/ats-apply/website/jobs/v2/filterFieldsAggregations": func(w http.ResponseWriter, r *http.Request) {
+			req := decode(r)
+			switch {
+			case req.OrgID == MockNoLocationOrgID && req.SiteID == MockNoLocationSiteID:
+				writeMock(w, "filter_aggregations_empty_rsp.json")
+			case req.OrgID != MockOrgID || req.SiteID != MockSiteID:
+				writeMock(w, "jobs_unknown_site_rsp.json")
+			default:
+				writeMock(w, "filter_aggregations_rsp.json")
+			}
+		},
+	})
 }

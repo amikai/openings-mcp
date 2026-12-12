@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -12,22 +11,22 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/jaytaylor/html2text"
-
 	"github.com/amikai/openings-mcp/internal/provider/smartrecruiters"
 )
 
-var _ Adapter = (*SmartRecruitersAdapter)(nil)
+var (
+	// smartRecruitersCareersURLRE matches SmartRecruiters career-site URLs and
+	// captures the companyIdentifier (first path segment).
+	//
+	// Examples (hostname + escaped path):
+	//   - jobs.smartrecruiters.com/Equinox
+	//   - jobs.smartrecruiters.com/Equinox/744000137225639-female-locker-room-associate-houston
+	//   - jobs.smartrecruiters.com/SomeUnknownCo
+	smartRecruitersCareersURLRE = regexp.MustCompile(`(?i)^jobs\.smartrecruiters\.com/(?P<slug>[^/]+)`)
 
-// smartRecruitersCareersURLRE matches SmartRecruiters career-site URLs and
-// captures the companyIdentifier (first path segment).
-//
-// Examples (hostname + escaped path):
-//   - jobs.smartrecruiters.com/Equinox
-//   - jobs.smartrecruiters.com/Equinox/744000137225639-female-locker-room-associate-houston
-//   - jobs.smartrecruiters.com/SomeUnknownCo
-var smartRecruitersCareersURLRE = regexp.MustCompile(
-	`(?i)^jobs\.smartrecruiters\.com/(?P<slug>[^/]+)`,
+	// smartRecruitersLocationTypes maps the location_type filter's display
+	// values to the API's locationType enum.
+	smartRecruitersLocationTypes = []string{"Hybrid", "Onsite", "Remote"}
 )
 
 const (
@@ -41,6 +40,7 @@ const (
 // and Location semantics locally because SmartRecruiters ORs q terms and
 // searches both titles and locations.
 type SmartRecruitersAdapter struct {
+	metaAdapter
 	client *smartrecruiters.Client
 }
 
@@ -49,50 +49,20 @@ func NewSmartRecruitersAdapter(baseURL string, hc *http.Client) (*SmartRecruiter
 	if err != nil {
 		return nil, err
 	}
-	return &SmartRecruitersAdapter{client: c}, nil
-}
-
-func (a *SmartRecruitersAdapter) Name() string { return "smartrecruiters" }
-
-func (a *SmartRecruitersAdapter) Roster() []CompanyInfo {
-	infos := make([]CompanyInfo, 0, len(smartrecruiters.Companies))
-	for _, c := range smartrecruiters.Companies {
-		infos = append(infos, CompanyInfo{Slug: strings.ToLower(c.CompanyIdentifier), Name: c.Name})
-	}
-	return infos
-}
-
-// ParseCareersURL recognizes jobs.smartrecruiters.com career-site URLs; the
-// first path segment is the companyIdentifier, which alone addresses a
-// company (the API accepts it case-insensitively), so non-roster companies
-// need no special slug form. An unknown identifier cannot be validated —
-// the list endpoint answers HTTP 200 with zero results — so a typo'd URL
-// degrades to an empty search, mirroring the raw API.
-func (a *SmartRecruitersAdapter) ParseCareersURL(u *url.URL) (string, bool) {
-	id, ok := matchCareersSlug(smartRecruitersCareersURLRE, u)
-	if !ok {
-		return "", false
-	}
-	return strings.ToLower(id), true
-}
-
-// CareersURL renders the roster company's public career site.
-func (a *SmartRecruitersAdapter) CareersURL(slug string) (string, bool) {
-	c, ok := smartrecruiters.CompaniesByIdentifier[strings.ToLower(slug)]
-	if !ok {
-		return "", false
-	}
-	return c.CareersURL(), true
-}
-
-// resolveSmartRecruitersCompany maps a slug to the roster's
-// canonically-cased identifier (used in derived public URLs) and display
-// name. Non-roster slugs from ParseCareersURL pass through as both.
-func resolveSmartRecruitersCompany(slug string) (identifier, name string) {
-	if c, ok := smartrecruiters.CompaniesByIdentifier[slug]; ok {
-		return c.CompanyIdentifier, c.Name
-	}
-	return slug, slug
+	return &SmartRecruitersAdapter{
+		metaAdapter: newRosterMeta("smartrecruiters", smartrecruiters.Companies, smartrecruiters.CompaniesByIdentifier,
+			func(c smartrecruiters.RosterCompany) string { return strings.ToLower(c.CompanyIdentifier) },
+			func(c smartrecruiters.RosterCompany) string { return c.Name },
+			smartrecruiters.RosterCompany.CareersURL, true,
+			// ParseCareersURL recognizes jobs.smartrecruiters.com career-site URLs; the
+			// first path segment is the companyIdentifier, which alone addresses a
+			// company (the API accepts it case-insensitively), so non-roster companies
+			// need no special slug form. An unknown identifier cannot be validated —
+			// the list endpoint answers HTTP 200 with zero results — so a typo'd URL
+			// degrades to an empty search, mirroring the raw API.
+			matchURLSlug(smartRecruitersCareersURLRE, true)),
+		client: c,
+	}, nil
 }
 
 func (a *SmartRecruitersAdapter) Search(ctx context.Context, slug string, p SearchParams) (*SearchResult, error) {
@@ -103,157 +73,113 @@ func (a *SmartRecruitersAdapter) Search(ctx context.Context, slug string, p Sear
 	query := strings.TrimSpace(p.Query)
 	location := strings.TrimSpace(p.Location)
 	if strings.EqualFold(location, "remote") {
-		if len(params.LocationType) > 0 && !slices.Contains(params.LocationType, smartrecruiters.ListPostingsLocationTypeItemREMOTE) {
+		remote := smartrecruiters.ListPostingsLocationTypeItemREMOTE
+		if len(params.LocationType) > 0 && !slices.Contains(params.LocationType, remote) {
 			return &SearchResult{Page: clampPage(p.Page)}, nil
 		}
-		params.LocationType = []smartrecruiters.ListPostingsLocationTypeItem{
-			smartrecruiters.ListPostingsLocationTypeItemREMOTE,
-		}
+		params.LocationType = []smartrecruiters.ListPostingsLocationTypeItem{remote}
 		location = ""
 	}
+	// The roster's canonically-cased identifier is used in derived public URLs;
+	// non-roster slugs from ParseCareersURL pass through unchanged.
+	identifier := cmp.Or(smartrecruiters.CompaniesByIdentifier[slug].CompanyIdentifier, slug)
+	// Cheap path when no local text matching is needed: the upstream total and
+	// pagination remain exact.
 	if query == "" && location == "" {
-		return a.searchSmartRecruitersPage(ctx, slug, p.Page, params)
+		page, offset, err := checkPageOffset("smartrecruiters", p.Page)
+		if err != nil {
+			return nil, err
+		}
+		params.Limit = smartrecruiters.NewOptInt(pageSize)
+		params.Offset = smartrecruiters.NewOptInt(offset)
+		rsp, err := a.client.ListPostings(ctx, params)
+		if err != nil {
+			return nil, fmt.Errorf("smartrecruiters: search %q: %w", slug, err)
+		}
+		var jobs []JobSummary
+		for _, item := range rsp.Content {
+			if j, ok := smartRecruitersSummary(identifier, item); ok {
+				jobs = append(jobs, j)
+			}
+		}
+		return &SearchResult{
+			Jobs:       jobs,
+			TotalCount: rsp.TotalFound,
+			Page:       page,
+			TotalPages: totalPages(rsp.TotalFound),
+		}, nil
 	}
-	return a.searchSmartRecruitersCandidates(ctx, slug, query, location, p.Page, params)
-}
 
-// searchSmartRecruitersPage is the cheap path when no local text matching is
-// needed: the upstream total and pagination remain exact.
-func (a *SmartRecruitersAdapter) searchSmartRecruitersPage(
-	ctx context.Context,
-	slug string,
-	requestedPage int,
-	params smartrecruiters.ListPostingsParams,
-) (*SearchResult, error) {
-	page := clampPage(requestedPage)
-	pageIndex := page - 1
-	if pageIndex > math.MaxInt/pageSize {
-		return nil, fmt.Errorf("smartrecruiters: page %d is too large; retry with a smaller page", page)
+	// Obtain separate Query and Location candidate pages, keep the smaller set,
+	// and apply both constraints locally with searchDump. This preserves AND
+	// semantics without dumping boards that can contain tens of thousands of
+	// postings.
+	listCandidates := func(q string, offset, limit int) (*smartrecruiters.PostingList, error) {
+		rp := params
+		rp.Q = smartrecruiters.NewOptString(q)
+		rp.Offset = smartrecruiters.NewOptInt(offset)
+		rp.Limit = smartrecruiters.NewOptInt(limit)
+		rsp, err := a.client.ListPostings(ctx, rp)
+		if err != nil {
+			return nil, fmt.Errorf("smartrecruiters: search %q candidates for %q: %w", slug, q, err)
+		}
+		return rsp, nil
 	}
-	params.Limit = smartrecruiters.NewOptInt(pageSize)
-	params.Offset = smartrecruiters.NewOptInt(pageIndex * pageSize)
-	rsp, err := a.client.ListPostings(ctx, params)
-	if err != nil {
-		return nil, fmt.Errorf("smartrecruiters: search %q: %w", slug, err)
-	}
-	identifier, _ := resolveSmartRecruitersCompany(slug)
-	jobs := smartRecruitersSummaries(identifier, rsp.Content)
-	return &SearchResult{
-		Jobs:       jobs,
-		TotalCount: rsp.TotalFound,
-		Page:       page,
-		TotalPages: totalPages(rsp.TotalFound),
-	}, nil
-}
-
-// searchSmartRecruitersCandidates obtains separate Query and Location
-// candidate pages, keeps the smaller set, and applies both constraints
-// locally with searchDump. This preserves AND semantics without dumping
-// boards that can contain tens of thousands of postings.
-func (a *SmartRecruitersAdapter) searchSmartRecruitersCandidates(
-	ctx context.Context,
-	slug, query, location string,
-	page int,
-	base smartrecruiters.ListPostingsParams,
-) (*SearchResult, error) {
-	seed, first, err := a.chooseSmartRecruitersCandidates(ctx, slug, query, location, base)
+	seed := cmp.Or(query, location)
+	first, err := listCandidates(seed, 0, smartRecruitersCandidatePageSize)
 	if err != nil {
 		return nil, err
 	}
-	if first.TotalFound > maxSmartRecruitersCandidates {
-		return nil, fmt.Errorf("smartrecruiters: search is too broad (%d candidates); add a more specific query, location, department, or location_type filter", first.TotalFound)
-	}
-	items, err := a.collectSmartRecruitersCandidates(ctx, slug, seed, base, first)
-	if err != nil {
-		return nil, err
-	}
-	identifier, _ := resolveSmartRecruitersCompany(slug)
-	jobs := make([]dumpJob, 0, len(items))
-	for _, it := range items {
-		if job, ok := smartRecruitersDumpJob(identifier, it); ok {
-			jobs = append(jobs, job)
+	if query != "" && first.TotalFound > 0 && location != "" && !strings.EqualFold(query, location) {
+		locFirst, err := listCandidates(location, 0, smartRecruitersCandidatePageSize)
+		if err != nil {
+			return nil, err
+		}
+		if locFirst.TotalFound < first.TotalFound {
+			seed = location
+			first = locFirst
 		}
 	}
-	return searchDump(jobs, SearchParams{Query: query, Location: location, Page: page})
-}
-
-func (a *SmartRecruitersAdapter) chooseSmartRecruitersCandidates(
-	ctx context.Context,
-	slug, query, location string,
-	base smartrecruiters.ListPostingsParams,
-) (string, *smartrecruiters.PostingList, error) {
-	seed := query
-	if seed == "" {
-		seed = location
+	if first.TotalFound > maxSmartRecruitersCandidates {
+		return nil, fmt.Errorf(
+			"smartrecruiters: search is too broad (%d candidates); add a more specific query, location, department, or location_type filter",
+			first.TotalFound,
+		)
 	}
-	first, err := a.listSmartRecruitersCandidates(ctx, slug, seed, 0, smartRecruitersCandidatePageSize, base)
-	if err != nil {
-		return "", nil, err
-	}
-	hasDistinctLocation := location != "" && !strings.EqualFold(query, location)
-	if query == "" || first.TotalFound == 0 || !hasDistinctLocation {
-		return seed, first, nil
-	}
-	locationFirst, err := a.listSmartRecruitersCandidates(ctx, slug, location, 0, smartRecruitersCandidatePageSize, base)
-	if err != nil {
-		return "", nil, err
-	}
-	if locationFirst.TotalFound < first.TotalFound {
-		return location, locationFirst, nil
-	}
-	return seed, first, nil
-}
-
-func (a *SmartRecruitersAdapter) listSmartRecruitersCandidates(
-	ctx context.Context,
-	slug, query string,
-	offset, limit int,
-	params smartrecruiters.ListPostingsParams,
-) (*smartrecruiters.PostingList, error) {
-	params.Q = smartrecruiters.NewOptString(query)
-	params.Offset = smartrecruiters.NewOptInt(offset)
-	params.Limit = smartrecruiters.NewOptInt(limit)
-	rsp, err := a.client.ListPostings(ctx, params)
-	if err != nil {
-		return nil, fmt.Errorf("smartrecruiters: search %q candidates for %q: %w", slug, query, err)
-	}
-	return rsp, nil
-}
-
-func (a *SmartRecruitersAdapter) collectSmartRecruitersCandidates(
-	ctx context.Context,
-	slug, query string,
-	base smartrecruiters.ListPostingsParams,
-	first *smartrecruiters.PostingList,
-) ([]smartrecruiters.PostingItem, error) {
 	items := slices.Clone(first.Content)
 	for len(items) < first.TotalFound {
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("smartrecruiters: collect candidates for %q: %w", slug, err)
 		}
-		offset := len(items)
-		limit := min(smartRecruitersCandidatePageSize, first.TotalFound-offset)
-		rsp, err := a.listSmartRecruitersCandidates(ctx, slug, query, offset, limit, base)
+		rsp, err := listCandidates(seed, len(items), min(smartRecruitersCandidatePageSize, first.TotalFound-len(items)))
 		if err != nil {
 			return nil, err
 		}
 		if len(rsp.Content) == 0 {
-			return nil, fmt.Errorf("smartrecruiters: candidate pagination for %q stopped at %d of %d postings", slug, offset, first.TotalFound)
+			return nil, fmt.Errorf(
+				"smartrecruiters: candidate pagination for %q stopped at %d of %d postings",
+				slug, len(items), first.TotalFound,
+			)
 		}
 		items = append(items, rsp.Content...)
 	}
-	return items, nil
-}
-
-func smartRecruitersSummaries(identifier string, items []smartrecruiters.PostingItem) []JobSummary {
-	jobs := make([]JobSummary, 0, len(items))
-	for _, item := range items {
-		job, ok := smartRecruitersSummary(identifier, item)
-		if ok {
-			jobs = append(jobs, job)
+	var jobs []dumpJob
+	for _, it := range items {
+		if summary, ok := smartRecruitersSummary(identifier, it); ok {
+			released, _ := it.ReleasedDate.Get()
+			jobs = append(jobs, dumpJob{
+				summary:   summary,
+				sortKey:   released,
+				locations: summary.Location,
+				isRemote:  it.Location.Value.Remote.Or(false),
+			})
 		}
 	}
-	return jobs
+	return searchDump(jobs, SearchParams{
+		Query:    query,
+		Location: location,
+		Page:     p.Page,
+	})
 }
 
 func smartRecruitersSummary(identifier string, item smartrecruiters.PostingItem) (JobSummary, bool) {
@@ -265,54 +191,53 @@ func smartRecruitersSummary(identifier string, item smartrecruiters.PostingItem)
 		JobID:    id,
 		Title:    item.Name.Value,
 		Location: item.Location.Value.FullLocation.Value,
-		PostedAt: smartRecruitersPostedAt(item.ReleasedDate),
-		URL:      smartRecruitersPostingURL(identifier, id),
+		PostedAt: isoDate(item.ReleasedDate.Value),
+		// List items carry no postingUrl; slug-less URLs (no title suffix) resolve
+		// fine on jobs.smartrecruiters.com.
+		URL: "https://jobs.smartrecruiters.com/" + url.PathEscape(identifier) + "/" + url.PathEscape(id),
 	}, true
-}
-
-func smartRecruitersDumpJob(identifier string, item smartrecruiters.PostingItem) (dumpJob, bool) {
-	summary, ok := smartRecruitersSummary(identifier, item)
-	if !ok {
-		return dumpJob{}, false
-	}
-	released, _ := item.ReleasedDate.Get()
-	return dumpJob{
-		summary:   summary,
-		sortKey:   released,
-		locations: summary.Location,
-		isRemote:  item.Location.Value.Remote.Or(false),
-	}, true
-}
-
-// smartRecruitersLocationTypes maps the location_type filter's display
-// values to the API's locationType enum.
-var smartRecruitersLocationTypes = map[string]smartrecruiters.ListPostingsLocationTypeItem{
-	"remote": smartrecruiters.ListPostingsLocationTypeItemREMOTE,
-	"hybrid": smartrecruiters.ListPostingsLocationTypeItemHYBRID,
-	"onsite": smartrecruiters.ListPostingsLocationTypeItemONSITE,
 }
 
 // applyFilters maps unified filters onto the list endpoint's query params,
 // failing with teaching errors that name the valid alternatives.
-func (a *SmartRecruitersAdapter) applyFilters(ctx context.Context, slug string, filters FilterSet, params *smartrecruiters.ListPostingsParams) error {
+func (a *SmartRecruitersAdapter) applyFilters(
+	ctx context.Context,
+	slug string,
+	filters FilterSet,
+	params *smartrecruiters.ListPostingsParams,
+) error {
 	for key, values := range filters {
 		switch key {
 		case "department":
-			ids, err := a.resolveDepartments(ctx, slug, values)
+			catalog, err := a.departmentCatalog(ctx, slug)
 			if err != nil {
 				return err
+			}
+			ids := make([]string, 0, len(values))
+			seen := make(map[string]bool, len(values))
+			for _, v := range values {
+				resolved, ok := catalog.idsByLabel[strings.ToLower(strings.TrimSpace(v))]
+				if !ok {
+					return errFilterValueNotFoundTruncated("department", v, catalog.labels)
+				}
+				for _, id := range resolved {
+					if !seen[id] {
+						seen[id] = true
+						ids = append(ids, id)
+					}
+				}
 			}
 			// Comma-joined ids OR together (verified live against Equinox:
 			// 129 + 23 postings filter to 152).
 			params.Department = smartrecruiters.NewOptString(strings.Join(ids, ","))
 		case "location_type":
-			for _, v := range values {
-				lt, ok := smartRecruitersLocationTypes[strings.ToLower(strings.TrimSpace(v))]
-				if !ok {
-					return fmt.Errorf("filter value %q not found for %q; available: Hybrid, Onsite, Remote", v, key)
-				}
-				params.LocationType = append(params.LocationType, lt)
+			vals, err := resolveEnumFilter(key, values, smartRecruitersLocationTypes)
+			if err != nil {
+				return err
 			}
+			params.LocationType = mapSlice(vals, func(s string) smartrecruiters.ListPostingsLocationTypeItem {
+				return smartrecruiters.ListPostingsLocationTypeItem(strings.ToUpper(s))
+			})
 		default:
 			return errUnknownFilterKey(key, map[string]bool{"department": true, "location_type": true})
 		}
@@ -320,58 +245,6 @@ func (a *SmartRecruitersAdapter) applyFilters(ctx context.Context, slug string, 
 	return nil
 }
 
-// resolveDepartments maps department display labels to ids via one
-// departments call, matching labels case-insensitively.
-func (a *SmartRecruitersAdapter) resolveDepartments(ctx context.Context, slug string, values []string) ([]string, error) {
-	catalog, err := a.departmentCatalog(ctx, slug)
-	if err != nil {
-		return nil, err
-	}
-	ids := make([]string, 0, len(values))
-	seen := make(map[string]bool, len(values))
-	for _, v := range values {
-		resolved, ok := catalog.idsByLabel[smartRecruitersDepartmentKey(v)]
-		if !ok {
-			const maxListed = 20
-			listed := catalog.labels
-			suffix := ""
-			if len(listed) > maxListed {
-				listed = listed[:maxListed]
-				suffix = ", …"
-			}
-			return nil, fmt.Errorf("filter value %q not found for %q; available: %s%s", v, "department", strings.Join(listed, ", "), suffix)
-		}
-		for _, id := range resolved {
-			if seen[id] {
-				continue
-			}
-			seen[id] = true
-			ids = append(ids, id)
-		}
-	}
-	return ids, nil
-}
-
-// smartRecruitersPostedAt guards a present-but-missing releasedDate:
-// OptDateTime's zero Value would otherwise format as a fake date.
-func smartRecruitersPostedAt(t smartrecruiters.OptDateTime) string {
-	v, ok := t.Get()
-	if !ok {
-		return ""
-	}
-	return isoDate(v)
-}
-
-// smartRecruitersPostingURL derives the public posting page. List items
-// carry no postingUrl; slug-less URLs (no title suffix) resolve fine on
-// jobs.smartrecruiters.com.
-func smartRecruitersPostingURL(identifier, id string) string {
-	return "https://jobs.smartrecruiters.com/" + url.PathEscape(identifier) + "/" + url.PathEscape(id)
-}
-
-// smartRecruitersDepartment is one non-archived, labeled department: the
-// id the API's department query param takes and the display label
-// Filters() reports.
 type smartRecruitersDepartment struct {
 	id    string
 	label string
@@ -382,18 +255,12 @@ type smartRecruitersDepartmentCatalog struct {
 	labels     []string
 }
 
-func smartRecruitersDepartmentKey(label string) string {
-	return strings.ToLower(strings.TrimSpace(label))
-}
-
 func newSmartRecruitersDepartmentCatalog(deps []smartRecruitersDepartment) smartRecruitersDepartmentCatalog {
-	catalog := smartRecruitersDepartmentCatalog{
-		idsByLabel: make(map[string][]string, len(deps)),
-	}
+	catalog := smartRecruitersDepartmentCatalog{idsByLabel: make(map[string][]string, len(deps))}
 	displayByKey := make(map[string]string, len(deps))
 	for _, dep := range deps {
 		label := strings.TrimSpace(dep.label)
-		key := smartRecruitersDepartmentKey(label)
+		key := strings.ToLower(label)
 		if key == "" || dep.id == "" {
 			continue
 		}
@@ -402,7 +269,6 @@ func newSmartRecruitersDepartmentCatalog(deps []smartRecruitersDepartment) smart
 		}
 		catalog.idsByLabel[key] = append(catalog.idsByLabel[key], dep.id)
 	}
-	catalog.labels = make([]string, 0, len(displayByKey))
 	for _, label := range displayByKey {
 		catalog.labels = append(catalog.labels, label)
 	}
@@ -410,21 +276,13 @@ func newSmartRecruitersDepartmentCatalog(deps []smartRecruitersDepartment) smart
 	return catalog
 }
 
-func (a *SmartRecruitersAdapter) departmentCatalog(ctx context.Context, slug string) (smartRecruitersDepartmentCatalog, error) {
-	deps, err := a.departments(ctx, slug)
-	if err != nil {
-		return smartRecruitersDepartmentCatalog{}, err
-	}
-	return newSmartRecruitersDepartmentCatalog(deps), nil
-}
-
-// departments fetches the company's departments, dropping archived and
-// unlabeled entries. DepartmentId is a string-or-int sum (the API returns
-// both); ids normalize to their decimal string form either way.
-func (a *SmartRecruitersAdapter) departments(ctx context.Context, slug string) ([]smartRecruitersDepartment, error) {
+func (a *SmartRecruitersAdapter) departmentCatalog(
+	ctx context.Context,
+	slug string,
+) (smartRecruitersDepartmentCatalog, error) {
 	rsp, err := a.client.ListDepartments(ctx, smartrecruiters.ListDepartmentsParams{CompanyIdentifier: slug})
 	if err != nil {
-		return nil, fmt.Errorf("smartrecruiters: list departments for %q: %w", slug, err)
+		return smartRecruitersDepartmentCatalog{}, fmt.Errorf("smartrecruiters: list departments for %q: %w", slug, err)
 	}
 	deps := make([]smartRecruitersDepartment, 0, len(rsp.Content))
 	for _, d := range rsp.Content {
@@ -432,28 +290,17 @@ func (a *SmartRecruitersAdapter) departments(ctx context.Context, slug string) (
 		if d.Archived.Or(false) || label == "" {
 			continue
 		}
-		id, ok := smartRecruitersDepartmentID(d.ID)
-		if !ok {
-			continue
+		// DepartmentId is a string-or-int sum (the API returns both); ids
+		// normalize to their decimal string form either way.
+		if v, ok := d.ID.Get(); ok {
+			if s, ok := v.GetString(); ok && strings.TrimSpace(s) != "" {
+				deps = append(deps, smartRecruitersDepartment{id: strings.TrimSpace(s), label: label})
+			} else if n, ok := v.GetInt(); ok {
+				deps = append(deps, smartRecruitersDepartment{id: strconv.Itoa(n), label: label})
+			}
 		}
-		deps = append(deps, smartRecruitersDepartment{id: id, label: label})
 	}
-	return deps, nil
-}
-
-func smartRecruitersDepartmentID(opt smartrecruiters.OptDepartmentId) (string, bool) {
-	v, ok := opt.Get()
-	if !ok {
-		return "", false
-	}
-	if s, ok := v.GetString(); ok {
-		s = strings.TrimSpace(s)
-		return s, s != ""
-	}
-	if n, ok := v.GetInt(); ok {
-		return strconv.Itoa(n), true
-	}
-	return "", false
+	return newSmartRecruitersDepartmentCatalog(deps), nil
 }
 
 func (a *SmartRecruitersAdapter) Filters(ctx context.Context, slug string) (FilterSet, error) {
@@ -462,7 +309,7 @@ func (a *SmartRecruitersAdapter) Filters(ctx context.Context, slug string) (Filt
 		return nil, err
 	}
 	// location_type is a static API enum, not tenant data.
-	fs := FilterSet{"location_type": []string{"Hybrid", "Onsite", "Remote"}}
+	fs := FilterSet{"location_type": smartRecruitersLocationTypes}
 	if len(catalog.labels) > 0 {
 		fs["department"] = slices.Clone(catalog.labels)
 	}
@@ -470,60 +317,45 @@ func (a *SmartRecruitersAdapter) Filters(ctx context.Context, slug string) (Filt
 }
 
 func (a *SmartRecruitersAdapter) Detail(ctx context.Context, slug, jobID string) (*JobDetail, error) {
-	res, err := a.client.GetPosting(ctx, smartrecruiters.GetPostingParams{
-		CompanyIdentifier: slug,
-		PostingId:         jobID,
-	})
+	res, err := a.client.GetPosting(ctx, smartrecruiters.GetPostingParams{CompanyIdentifier: slug, PostingId: jobID})
 	if err != nil {
 		return nil, fmt.Errorf("smartrecruiters: fetch job %q for %q: %w", jobID, slug, err)
 	}
+	// The only other GetPostingRes variant is the 404 PostingErrorResponse,
+	// for an unknown company or posting id.
 	d, ok := res.(*smartrecruiters.Posting)
 	if !ok {
-		// The only other GetPostingRes variant is the 404
-		// PostingErrorResponse, for an unknown company or posting id.
-		return nil, fmt.Errorf("smartrecruiters: job %q not found for company %q; pass a job_id exactly as returned by the job search", jobID, slug)
+		return nil, errJobNotFound("smartrecruiters", slug, jobID)
 	}
-	identifier, name := resolveSmartRecruitersCompany(slug)
+	c := smartrecruiters.CompaniesByIdentifier[slug]
+	identifier := cmp.Or(c.CompanyIdentifier, slug)
+	name := cmp.Or(c.Name, slug)
+	var descParts []string
+	if sections, ok := d.JobAd.Value.Sections.Get(); ok {
+		for _, s := range []struct {
+			title string
+			sec   smartrecruiters.OptJobAdSection
+		}{
+			{"Company Description", sections.CompanyDescription},
+			{"Job Description", sections.JobDescription},
+			{"Qualifications", sections.Qualifications},
+			{"Additional Information", sections.AdditionalInformation},
+		} {
+			if sec, ok := s.sec.Get(); ok && sec.Text.Value != "" {
+				descParts = append(descParts, cmp.Or(sec.Title.Value, s.title)+":\n"+htmlToText(sec.Text.Value))
+			}
+		}
+	}
 	return &JobDetail{
-		JobID:       cmp.Or(d.ID.Value, jobID),
-		Title:       d.Name.Value,
-		Company:     cmp.Or(d.Company.Value.Name.Value, name),
-		Location:    d.Location.Value.FullLocation.Value,
-		PostedAt:    smartRecruitersPostedAt(d.ReleasedDate),
-		URL:         cmp.Or(d.PostingUrl.Value, smartRecruitersPostingURL(identifier, jobID)),
-		Description: smartRecruitersDescription(d.JobAd),
+		JobID:    cmp.Or(d.ID.Value, jobID),
+		Title:    d.Name.Value,
+		Company:  name,
+		Location: d.Location.Value.FullLocation.Value,
+		PostedAt: isoDate(d.ReleasedDate.Value),
+		URL: cmp.Or(
+			d.PostingUrl.Value,
+			"https://jobs.smartrecruiters.com/"+url.PathEscape(identifier)+"/"+url.PathEscape(jobID),
+		),
+		Description: strings.Join(descParts, "\n\n"),
 	}, nil
-}
-
-// smartRecruitersDescription joins the jobAd's non-empty HTML sections as
-// titled plain-text blocks, in the API's canonical section order.
-func smartRecruitersDescription(jobAd smartrecruiters.OptJobAdSections) string {
-	sections, ok := jobAd.Value.Sections.Get()
-	if !ok {
-		return ""
-	}
-	ordered := []struct {
-		fallbackTitle string
-		sec           smartrecruiters.OptJobAdSection
-	}{
-		{"Company Description", sections.CompanyDescription},
-		{"Job Description", sections.JobDescription},
-		{"Qualifications", sections.Qualifications},
-		{"Additional Information", sections.AdditionalInformation},
-	}
-	var parts []string
-	for _, s := range ordered {
-		sec, ok := s.sec.Get()
-		if !ok || sec.Text.Value == "" {
-			continue
-		}
-		text, err := html2text.FromString(sec.Text.Value, html2text.Options{})
-		if err != nil {
-			// Keep the section as raw HTML rather than dropping it
-			// (mirrors cmd/smartrecruiters's printSection).
-			text = sec.Text.Value
-		}
-		parts = append(parts, cmp.Or(sec.Title.Value, s.fallbackTitle)+":\n"+text)
-	}
-	return strings.Join(parts, "\n\n")
 }

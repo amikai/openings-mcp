@@ -89,9 +89,7 @@ type CompanyResolution struct {
 }
 
 // IsAmbiguous reports whether the input matched more than one company.
-func (r CompanyResolution) IsAmbiguous() bool {
-	return len(r.entries) > 1
-}
+func (r CompanyResolution) IsAmbiguous() bool { return len(r.entries) > 1 }
 
 // Single returns the adapter and provider-local slug when exactly one company
 // matched.
@@ -99,24 +97,19 @@ func (r CompanyResolution) Single() (Adapter, string, bool) {
 	if len(r.entries) != 1 {
 		return nil, "", false
 	}
-	entry := r.entries[0]
-	return entry.adapter, entry.slug, true
+	return r.entries[0].adapter, r.entries[0].slug, true
 }
 
 // Candidates returns the human-readable choices in registration order.
 func (r CompanyResolution) Candidates() []CompanyCandidate {
-	candidates := make([]CompanyCandidate, 0, len(r.entries))
-	for _, entry := range r.entries {
-		candidate := CompanyCandidate{
-			Name:     entry.name,
-			Provider: entry.adapter.Name(),
+	return mapSlice(r.entries, func(e registryEntry) CompanyCandidate {
+		u, _ := e.adapter.CareersURL(e.slug)
+		return CompanyCandidate{
+			Name:       e.name,
+			CareersURL: u,
+			Provider:   e.adapter.Name(),
 		}
-		if url, ok := entry.adapter.CareersURL(entry.slug); ok {
-			candidate.CareersURL = url
-		}
-		candidates = append(candidates, candidate)
-	}
-	return candidates
+	})
 }
 
 // Select returns the adapter and provider-local slug for a candidate index.
@@ -124,8 +117,7 @@ func (r CompanyResolution) Select(index int) (Adapter, string, bool) {
 	if index < 0 || index >= len(r.entries) {
 		return nil, "", false
 	}
-	entry := r.entries[index]
-	return entry.adapter, entry.slug, true
+	return r.entries[index].adapter, r.entries[index].slug, true
 }
 
 // NewRegistry unions the adapters' rosters. Cross-adapter slug and name
@@ -151,23 +143,26 @@ func NewRegistry(adapters ...Adapter) (*Registry, error) {
 	seenSlugs := make(map[string]bool)
 	var allEntries []registryEntry
 	for _, a := range adapters {
+		// normalized -> original slug, this adapter's roster only
 		localSlugs := make(map[string]string) // normalized -> original slug, this adapter's roster only
+		// normalized -> original name, this adapter's roster only
 		localNames := make(map[string]string) // normalized -> original name, this adapter's roster only
 		for _, c := range a.Roster() {
-			e := registryEntry{adapter: a, slug: c.Slug, name: c.Name}
-
+			e := registryEntry{
+				adapter: a,
+				slug:    c.Slug,
+				name:    c.Name,
+			}
 			slugKey := normalize(c.Slug)
+			nameKey := normalize(c.Name)
 			if prev, ok := localSlugs[slugKey]; ok {
 				return nil, fmt.Errorf("ats: company slug %q from %s collides with %q in the same roster", c.Slug, a.Name(), prev)
 			}
 			localSlugs[slugKey] = c.Slug
-
-			nameKey := normalize(c.Name)
 			if prev, ok := localNames[nameKey]; ok {
 				return nil, fmt.Errorf("ats: company name %q from %s collides with %q in the same roster", c.Name, a.Name(), prev)
 			}
 			localNames[nameKey] = c.Name
-
 			r.bySlug[slugKey] = append(r.bySlug[slugKey], e)
 			r.byName[nameKey] = append(r.byName[nameKey], e)
 			allEntries = append(allEntries, e)
@@ -178,26 +173,22 @@ func NewRegistry(adapters ...Adapter) (*Registry, error) {
 			}
 		}
 	}
-
 	for _, e := range allEntries {
 		if _, ok := e.adapter.CareersURL(e.slug); ok {
 			continue
 		}
 		nameKey := normalize(e.name)
-		for _, other := range r.byName[nameKey] {
-			if other != e {
-				return nil, fmt.Errorf("ats: company %q from %s has no careers URL and its name collides with %q from %s; its name-only retry could not resolve uniquely",
-					e.name, e.adapter.Name(), other.name, other.adapter.Name())
-			}
-		}
-		for _, other := range r.bySlug[nameKey] {
-			if other != e {
-				return nil, fmt.Errorf("ats: company %q from %s has no careers URL and its name collides with slug %q from %s; its name-only retry could not resolve uniquely",
-					e.name, e.adapter.Name(), other.slug, other.adapter.Name())
+		for _, list := range [][]registryEntry{r.byName[nameKey], r.bySlug[nameKey]} {
+			for _, other := range list {
+				if other != e {
+					return nil, fmt.Errorf(
+						"ats: company %q from %s has no careers URL and collides with %q from %s",
+						e.name, e.adapter.Name(), other.name, other.adapter.Name(),
+					)
+				}
 			}
 		}
 	}
-
 	slices.SortFunc(r.slugs, func(a, b slugEntry) int { return strings.Compare(a.slug, b.slug) })
 	return r, nil
 }
@@ -219,66 +210,42 @@ func (r *Registry) Resolve(company string) (CompanyResolution, error) {
 	if key == "" {
 		return CompanyResolution{}, errors.New("company is required")
 	}
-
 	urlShaped := false
 	if u, ok := parseCareersInput(company); ok {
 		urlShaped = true
 		for _, a := range r.adapters {
 			if slug, ok := a.ParseCareersURL(u); ok {
-				return CompanyResolution{
-					entries: []registryEntry{{adapter: a, slug: slug}},
-				}, nil
+				return CompanyResolution{entries: []registryEntry{{adapter: a, slug: slug}}}, nil
 			}
 		}
 	}
-
-	candidates := r.candidates(key)
+	seen := make(map[registryEntry]bool)
+	var candidates []registryEntry
+	for _, list := range [][]registryEntry{r.bySlug[key], r.byName[key]} {
+		for _, e := range list {
+			if !seen[e] {
+				seen[e] = true
+				candidates = append(candidates, e)
+			}
+		}
+	}
 	if len(candidates) == 0 {
 		if urlShaped {
-			return CompanyResolution{}, fmt.Errorf("unrecognized careers URL %q; supported careers-page hosts: %s", company, strings.Join(r.careersHostPatterns(), ", "))
+			var patterns []string
+			for _, a := range r.adapters {
+				if p, ok := careersHostPatternsByAdapter[a.Name()]; ok {
+					patterns = append(patterns, p)
+				}
+			}
+			return CompanyResolution{}, fmt.Errorf(
+				"unrecognized careers URL %q; supported careers-page hosts: %s",
+				company, strings.Join(patterns, ", "),
+			)
 		}
 		return CompanyResolution{}, fmt.Errorf("unknown company %q; closest matches: %s. %d companies are supported — pass one of the suggested slugs",
 			company, strings.Join(r.suggest(key, 3), ", "), r.entryCount)
 	}
 	return CompanyResolution{entries: candidates}, nil
-}
-
-// candidates returns the deduplicated union of bySlug[key] and byName[key],
-// with identity (adapter, slug) — an entry whose slug and name both
-// normalize to key (common when the two already match, e.g. "bunq") must
-// collapse to one candidate rather than becoming ambiguous with itself.
-func (r *Registry) candidates(key string) []registryEntry {
-	slugHits, nameHits := r.bySlug[key], r.byName[key]
-	if len(slugHits) == 0 && len(nameHits) == 0 {
-		return nil
-	}
-	seen := make(map[registryEntry]bool, len(slugHits)+len(nameHits))
-	out := make([]registryEntry, 0, len(slugHits)+len(nameHits))
-	for _, e := range slugHits {
-		if !seen[e] {
-			seen[e] = true
-			out = append(out, e)
-		}
-	}
-	for _, e := range nameHits {
-		if !seen[e] {
-			seen[e] = true
-			out = append(out, e)
-		}
-	}
-	return out
-}
-
-// careersHostPatterns lists the careers-page URL shapes for r's registered
-// adapters, in registration order.
-func (r *Registry) careersHostPatterns() []string {
-	patterns := make([]string, 0, len(r.adapters))
-	for _, a := range r.adapters {
-		if p, ok := careersHostPatternsByAdapter[a.Name()]; ok {
-			patterns = append(patterns, p)
-		}
-	}
-	return patterns
 }
 
 // normalize folds case and strips everything but letters and digits, so
@@ -309,7 +276,7 @@ func (r *Registry) suggest(key string, n int) []string {
 		if !strings.Contains(s.norm, key) && !strings.Contains(key, s.norm) {
 			dist = levenshtein(key, s.norm)
 		}
-		ranked = append(ranked, scored{slug: s.slug, dist: dist})
+		ranked = append(ranked, scored{s.slug, dist})
 	}
 	slices.SortFunc(ranked, func(a, b scored) int {
 		return cmp.Or(cmp.Compare(a.dist, b.dist), strings.Compare(a.slug, b.slug))
@@ -317,17 +284,14 @@ func (r *Registry) suggest(key string, n int) []string {
 	if len(ranked) > n {
 		ranked = ranked[:n]
 	}
-	out := make([]string, 0, len(ranked))
-	for _, s := range ranked {
-		out = append(out, s.slug)
-	}
-	return out
+	return mapSlice(ranked, func(s scored) string { return s.slug })
 }
 
 // levenshtein is the classic two-row edit distance; rosters are a few
 // hundred short strings, so no need for anything fancier.
 func levenshtein(a, b string) int {
-	ar, br := []rune(a), []rune(b)
+	ar := []rune(a)
+	br := []rune(b)
 	prev := make([]int, len(br)+1)
 	curr := make([]int, len(br)+1)
 	for j := range prev {

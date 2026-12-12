@@ -3,10 +3,8 @@ package workday
 import (
 	_ "embed"
 	"fmt"
-	"slices"
-	"strings"
 
-	"github.com/goccy/go-yaml"
+	"github.com/amikai/openings-mcp/internal/provider/roster"
 )
 
 //go:embed companies.yaml
@@ -30,22 +28,12 @@ type Company struct {
 	Site     string `yaml:"site" json:"site"`
 }
 
-// baseURLTpl formats a Workday CXS API base URL.
-// Parameters: 1: Tenant (e.g. "3m"), 2: Instance (e.g. "wd1"), 3: Tenant (e.g. "3m"), 4: Site (e.g. "Search" or "3M").
-// Example: "https://3m.wd1.myworkdayjobs.com/wday/cxs/3m/Search"
-const baseURLTpl = "https://%s.%s.myworkdayjobs.com/wday/cxs/%s/%s"
-
-// careersURLTpl formats a human-facing Workday career site URL.
-// Parameters: 1: Tenant (e.g. "3m"), 2: Instance (e.g. "wd1"), 3: Site (e.g. "3M").
-// Example: "https://3m.wd1.myworkdayjobs.com/en-US/3M"
-const careersURLTpl = "https://%s.%s.myworkdayjobs.com/en-US/%s"
-
 // BaseURL builds this company's Workday CXS base URL, e.g.
 // https://3m.wd1.myworkdayjobs.com/wday/cxs/3m/Search — the same
 // {tenant}.{instance}.myworkdayjobs.com/wday/cxs/{tenant}/{site} shape
 // documented on PublicSiteURL in path.go.
 func (c Company) BaseURL() string {
-	return fmt.Sprintf(baseURLTpl, c.Tenant, c.Instance, c.Tenant, c.Site)
+	return fmt.Sprintf("https://%s.%s.myworkdayjobs.com/wday/cxs/%s/%s", c.Tenant, c.Instance, c.Tenant, c.Site)
 }
 
 // CareersURL returns the company's human-facing career site, e.g.
@@ -55,36 +43,19 @@ func (c Company) BaseURL() string {
 // careers_url.go), which a locale-less URL would trip for a site as short
 // as Johnson & Johnson's "JJ".
 func (c Company) CareersURL() string {
-	return fmt.Sprintf(careersURLTpl, c.Tenant, c.Instance, c.Site)
+	return fmt.Sprintf("https://%s.%s.myworkdayjobs.com/en-US/%s", c.Tenant, c.Instance, c.Site)
 }
 
-// Companies holds every confirmed Workday tenant, sorted by company name.
-var Companies = mustLoadCompanies()
+var (
+	// Companies holds every confirmed Workday tenant, sorted by company name.
+	Companies = roster.MustLoad("workday", companiesYAML, func(c Company) string { return c.Name })
+	// CompaniesByTenant looks up a confirmed tenant by slug. Keys are
+	// lowercased, so callers must lowercase their input before indexing.
+	CompaniesByTenant = buildTenantIndex(Companies)
+)
 
-// CompaniesByTenant looks up a confirmed tenant by slug. Keys are
-// lowercased, so callers must lowercase their input before indexing.
-var CompaniesByTenant = buildTenantIndex(Companies)
-
-// mustLoadCompanies parses the embedded companies.yaml. A parse failure is a
-// build-time bug in a file this package owns, not a runtime condition to
-// recover from.
-func mustLoadCompanies() []Company {
-	var cs []Company
-	if err := yaml.Unmarshal(companiesYAML, &cs); err != nil {
-		panic(fmt.Sprintf("workday: parse companies.yaml: %v", err))
-	}
-	slices.SortFunc(cs, func(a, b Company) int { return strings.Compare(a.Name, b.Name) })
-	return cs
-}
-
+// buildTenantIndex keeps the first row on a duplicate tenant (the fox and
+// dowjones share-class rows).
 func buildTenantIndex(cs []Company) map[string]Company {
-	m := make(map[string]Company, len(cs))
-	for _, c := range cs {
-		slug := strings.ToLower(c.Tenant)
-		if _, ok := m[slug]; ok {
-			continue
-		}
-		m[slug] = c
-	}
-	return m
+	return roster.Index(cs, func(c Company) string { return c.Tenant })
 }

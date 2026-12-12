@@ -4,15 +4,18 @@ import (
 	_ "embed"
 	"net/http"
 	"net/http/httptest"
+
+	"github.com/amikai/openings-mcp/internal/provider/mockhttp"
 )
 
-// MockSlug is the live career-site subdomain whose response is captured in
-// testdata/offers_rsp.json.
-const MockSlug = "bunq"
-
-// MockNonRosterSlug is deliberately absent from companies.yaml so ATS tests
-// can exercise a URL-resolved Recruitee tenant outside the curated roster.
-const MockNonRosterSlug = "somestartup"
+const (
+	// MockSlug is the live career-site subdomain whose response is captured in
+	// testdata/offers_rsp.json.
+	MockSlug = "bunq"
+	// MockNonRosterSlug is deliberately absent from companies.yaml so ATS tests
+	// can exercise a URL-resolved Recruitee tenant outside the curated roster.
+	MockNonRosterSlug = "somestartup"
+)
 
 //go:embed testdata/offers_rsp.json
 var mockOffersRsp []byte
@@ -23,25 +26,16 @@ var mockOffersNullsRsp []byte
 // NewMockServer returns a fixture-replaying Recruitee career site. The
 // caller owns the server and must close it.
 func NewMockServer() *httptest.Server {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/api/offers", serveMockFeed(mockOffersRsp))
-	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
+	return mockhttp.Server(map[string]http.HandlerFunc{
+		"/api/offers": mockhttp.JSONUTF8(mockOffersRsp),
+		"/":           mockhttp.Status(http.StatusNotFound),
 	})
-	return httptest.NewServer(mux)
 }
 
 // NewNullMockServer returns a fixture-replaying career site whose payload
 // contains explicit null fields.
 func NewNullMockServer() *httptest.Server {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/api/offers", serveMockFeed(mockOffersNullsRsp))
-	return httptest.NewServer(mux)
-}
-
-func serveMockFeed(data []byte) http.HandlerFunc {
-	return func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		_, _ = w.Write(data)
-	}
+	return mockhttp.Server(map[string]http.HandlerFunc{
+		"/api/offers": mockhttp.JSONUTF8(mockOffersNullsRsp),
+	})
 }
