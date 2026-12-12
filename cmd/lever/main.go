@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -10,264 +9,148 @@ import (
 	"time"
 
 	"github.com/peterbourgon/ff/v4"
-	"github.com/peterbourgon/ff/v4/ffhelp"
 
+	"github.com/amikai/openings-mcp/internal/cli"
 	lever "github.com/amikai/openings-mcp/internal/provider/lever"
 )
 
-// leverAPIBaseURL is the global-instance base URL. Every curated site in
-// companies.yaml lives on the global instance, so the CLI never needs the
-// EU server (https://api.eu.lever.co).
-const leverAPIBaseURL = "https://api.lever.co"
-
-func main() {
-	os.Exit(run())
-}
+func main() { os.Exit(run()) }
 
 func run() int {
-	rootFlags := ff.NewFlagSet("lever")
-	var (
-		site    = rootFlags.StringLong("site", "", "curated Lever site slug, e.g. leverdemo, palantir (see 'lever companies' for the full list)")
-		timeout = rootFlags.DurationLong("timeout", 60*time.Second, "request timeout")
-		format  = rootFlags.StringEnumLong("format", "output format", "text", "json")
-	)
-	rootCmd := &ff.Command{
-		Name:  "lever",
-		Usage: "lever --site SITE [FLAGS] <companies|search|get> [FLAGS]",
-		Flags: rootFlags,
-	}
+	root, rootFS, timeout, format := cli.NewRoot("lever", "lever --site SITE [FLAGS] <companies|search|get> [FLAGS]")
+	site := rootFS.StringLong("site", "", "curated Lever site slug, e.g. leverdemo, palantir (see 'lever companies' for the full list)")
 
-	companiesFlags := ff.NewFlagSet("companies").SetParent(rootFlags)
-	companiesCmd := &ff.Command{
-		Name:      "companies",
-		Usage:     "lever companies [--format text|json]",
-		ShortHelp: "list curated Lever sites (company name and site slug)",
-		Flags:     companiesFlags,
-		Exec: func(ctx context.Context, args []string) error {
-			return runCompanies(*format)
-		},
-	}
-	rootCmd.Subcommands = append(rootCmd.Subcommands, companiesCmd)
-
-	searchFS := ff.NewFlagSet("search").SetParent(rootFlags)
-	var (
-		locations   = searchFS.StringListLong("location", "filter by location, repeatable (values OR'ed, case-sensitive)")
-		commitments = searchFS.StringListLong("commitment", "filter by commitment, repeatable (values OR'ed, case-sensitive)")
-		teams       = searchFS.StringListLong("team", "filter by team, repeatable (values OR'ed, case-sensitive)")
-		departments = searchFS.StringListLong("department", "filter by department, repeatable (values OR'ed, case-sensitive)")
-		level       = searchFS.StringLong("level", "", "filter by level")
-		limit       = searchFS.IntLong("limit", 20, "page size")
-		skip        = searchFS.IntLong("skip", 0, "number of postings to skip")
-	)
-	searchCmd := &ff.Command{
-		Name:      "search",
-		Usage:     "lever --site SITE search [--location L ...] [--commitment C ...] [--team T ...] [--department D ...] [--level LVL] [--limit N] [--skip N] [--format text|json]",
-		ShortHelp: "list postings for a site, with optional filters",
-		Flags:     searchFS,
-		Exec: func(ctx context.Context, args []string) error {
-			return runSearch(ctx, searchFlags{
-				site:        *site,
-				timeout:     *timeout,
-				locations:   *locations,
-				commitments: *commitments,
-				teams:       *teams,
-				departments: *departments,
-				level:       *level,
-				limit:       *limit,
-				skip:        *skip,
-				format:      *format,
-			})
-		},
-	}
-	rootCmd.Subcommands = append(rootCmd.Subcommands, searchCmd)
-
-	getFS := ff.NewFlagSet("get").SetParent(rootFlags)
-	getCmd := &ff.Command{
-		Name:      "get",
-		Usage:     "lever --site SITE get POSTING-ID [--format text|json]",
-		ShortHelp: "fetch one posting by id",
-		Flags:     getFS,
-		Exec: func(ctx context.Context, args []string) error {
-			var id string
-			if len(args) > 0 {
-				id = args[0]
+	cli.Sub(root, "companies",
+		"lever companies [--format text|json]",
+		"list curated Lever sites (company name and site slug)",
+		func(_ *ff.FlagSet) func(context.Context, []string) error {
+			return func(_ context.Context, _ []string) error {
+				return cli.PrintCompanies(*format, lever.Companies, func(c lever.Company) string { return fmt.Sprintf("%s (%s)", c.Name, c.Site) })
 			}
-			return runGet(ctx, getFlags{site: *site, timeout: *timeout, postingID: id, format: *format})
-		},
-	}
-	rootCmd.Subcommands = append(rootCmd.Subcommands, getCmd)
+		})
 
-	if err := rootCmd.Parse(os.Args[1:]); err != nil {
-		fmt.Fprintln(os.Stderr, ffhelp.Command(rootCmd.GetSelected()))
-		if errors.Is(err, ff.ErrHelp) {
-			return 0
-		}
-		fmt.Fprintln(os.Stderr, "err:", err)
-		return 1
-	}
+	cli.Sub(root, "search",
+		"lever --site SITE search [--location L ...] [--commitment C ...] [--team T ...] [--department D ...] [--level LVL] [--limit N] [--skip N] [--format text|json]",
+		"list postings for a site, with optional filters",
+		func(fs *ff.FlagSet) func(context.Context, []string) error {
+			locations := fs.StringListLong("location", "filter by location, repeatable (values OR'ed, case-sensitive)")
+			commitments := fs.StringListLong("commitment", "filter by commitment, repeatable (values OR'ed, case-sensitive)")
+			teams := fs.StringListLong("team", "filter by team, repeatable (values OR'ed, case-sensitive)")
+			departments := fs.StringListLong("department", "filter by department, repeatable (values OR'ed, case-sensitive)")
+			level := fs.StringLong("level", "", "filter by level")
+			limit := fs.IntLong("limit", 20, "page size")
+			skip := fs.IntLong("skip", 0, "number of postings to skip")
+			return func(ctx context.Context, _ []string) error {
+				return runSearch(ctx, searchFlags{*site, *level, *format, *timeout, *locations, *commitments, *teams, *departments, *limit, *skip})
+			}
+		})
 
-	if rootCmd.GetSelected() == rootCmd {
-		fmt.Fprintln(os.Stderr, ffhelp.Command(rootCmd))
-		fmt.Fprintln(os.Stderr, "err: a subcommand (companies, search, or get) is required")
-		return 1
-	}
+	cli.Sub(root, "get",
+		"lever --site SITE get POSTING-ID [--format text|json]",
+		"fetch one posting by id",
+		func(_ *ff.FlagSet) func(context.Context, []string) error {
+			return func(ctx context.Context, args []string) error {
+				var id string
+				if len(args) > 0 {
+					id = args[0]
+				}
+				return runGet(ctx, getFlags{*site, id, *format, *timeout})
+			}
+		})
 
-	if err := rootCmd.Run(context.Background()); err != nil {
-		fmt.Fprintln(os.Stderr, "err:", err)
-		return 1
-	}
-	return 0
+	return cli.Run(root, "companies, search, or get")
 }
 
-// normalizeSite lowercases the --site value and requires it to be a
-// curated site — same policy as cmd/workday's --tenant, even though
-// Lever's URL shape wouldn't technically need the allowlist.
-func normalizeSite(site string) (string, error) {
+func withSite(ctx context.Context, site string, timeout time.Duration, fn func(context.Context, string, *lever.Client) error) error {
 	if site == "" {
-		return "", errors.New("--site is required")
+		return errors.New("--site is required")
 	}
+	// Lowercase the --site value and requires it to be a
+	// curated site — same policy as cmd/workday's --tenant, even though
+	// Lever's URL shape wouldn't technically need the allowlist.
 	s := strings.ToLower(site)
 	if _, ok := lever.CompaniesBySite[s]; !ok {
-		return "", fmt.Errorf("site %q not found; run 'lever companies' to see supported sites", site)
+		return fmt.Errorf("site %q not found; run 'lever companies' to see supported sites", site)
 	}
-	return s, nil
+	// The global-instance base URL. Every curated site in
+	// companies.yaml lives on the global instance, so the CLI never needs the
+	// EU server (https://api.eu.lever.co).
+	client, err := lever.NewClient("https://api.lever.co")
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return fn(ctx, s, client)
 }
 
-// runCompanies lists every curated Lever site embedded in the CLI
-// (internal/provider/lever/companies.yaml), sorted by company name. It
-// makes no network call.
-func runCompanies(format string) error {
-	cs := lever.Companies
-
-	if format == "json" {
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		return enc.Encode(cs)
-	}
-
-	for _, c := range cs {
-		fmt.Printf("%s (%s)\n", c.Name, c.Site)
-	}
-	return nil
-}
-
-// searchResultJSON wraps the postings array so future side-channel fields
-// (e.g. a total count, if Lever ever exposes one) don't break consumers.
-type searchResultJSON struct {
-	Postings []postingJSON `json:"postings"`
-}
-
-// searchFlags carries the parsed "search" subcommand flags into runSearch.
 type searchFlags struct {
-	site        string
-	timeout     time.Duration
-	locations   []string
-	commitments []string
-	teams       []string
-	departments []string
-	level       string
-	limit       int
-	skip        int
-	format      string
+	site, level, format                        string
+	timeout                                    time.Duration
+	locations, commitments, teams, departments []string
+	limit, skip                                int
 }
 
 // runSearch fetches one page of postings with the given filters. The list
 // response already carries full posting content, so there are no
 // per-result detail fetches — one API call per invocation.
 func runSearch(ctx context.Context, f searchFlags) error {
-	s, err := normalizeSite(f.site)
-	if err != nil {
-		return err
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, f.timeout)
-	defer cancel()
-
-	client, err := lever.NewClient(leverAPIBaseURL)
-	if err != nil {
-		return err
-	}
-
-	params := lever.ListPostingsParams{
-		Site:       s,
-		Mode:       lever.ListPostingsModeJSON,
-		Skip:       lever.NewOptInt(f.skip),
-		Limit:      lever.NewOptInt(f.limit),
-		Location:   f.locations,
-		Commitment: f.commitments,
-		Team:       f.teams,
-		Department: f.departments,
-	}
-	if f.level != "" {
-		params.Level = lever.NewOptString(f.level)
-	}
-
-	postings, err := client.ListPostings(ctx, params)
-	if err != nil {
-		return err
-	}
-
-	results := make([]postingJSON, len(postings))
-	for i := range postings {
-		results[i] = toPostingJSON(&postings[i])
-	}
-
-	if f.format == "json" {
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		return enc.Encode(searchResultJSON{Postings: results})
-	}
-
-	fmt.Printf("Lever Jobs Report (site: %s)\n", s)
-	fmt.Printf("Showing %d postings\n\n", len(results))
-	for i, r := range results {
-		printPosting(i+1, r)
-		fmt.Println()
-	}
-	return nil
+	return withSite(ctx, f.site, f.timeout, func(ctx context.Context, s string, client *lever.Client) error {
+		params := lever.ListPostingsParams{
+			Site:       s,
+			Mode:       lever.ListPostingsModeJSON,
+			Skip:       lever.NewOptInt(f.skip),
+			Limit:      lever.NewOptInt(f.limit),
+			Location:   f.locations,
+			Commitment: f.commitments,
+			Team:       f.teams,
+			Department: f.departments,
+		}
+		if f.level != "" {
+			params.Level = lever.NewOptString(f.level)
+		}
+		postings, err := client.ListPostings(ctx, params)
+		if err != nil {
+			return err
+		}
+		results := make([]postingJSON, len(postings))
+		for i := range postings {
+			results[i] = toPostingJSON(&postings[i])
+		}
+		if f.format == "json" {
+			return cli.PrintJSON(map[string]any{"postings": results})
+		}
+		fmt.Printf("Lever Jobs Report (site: %s)\nShowing %d postings\n\n", s, len(results))
+		for i, r := range results {
+			printPosting(i+1, r)
+			fmt.Println()
+		}
+		return nil
+	})
 }
 
-// getFlags carries the parsed "get" subcommand flags into runGet.
 type getFlags struct {
-	site      string
-	timeout   time.Duration
-	postingID string
-	format    string
+	site, postingID, format string
+	timeout                 time.Duration
 }
 
 // runGet fetches one posting by id and renders it unnumbered.
 func runGet(ctx context.Context, f getFlags) error {
-	s, err := normalizeSite(f.site)
-	if err != nil {
-		return err
-	}
-	if f.postingID == "" {
-		return errors.New("a posting id argument is required (take it from a search result's id)")
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, f.timeout)
-	defer cancel()
-
-	client, err := lever.NewClient(leverAPIBaseURL)
-	if err != nil {
-		return err
-	}
-
-	p, err := client.GetPosting(ctx, lever.GetPostingParams{Site: s, PostingId: f.postingID})
-	if err != nil {
-		return err
-	}
-
-	r := toPostingJSON(p)
-
-	if f.format == "json" {
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		return enc.Encode(r)
-	}
-
-	printPosting(0, r)
-	return nil
+	return withSite(ctx, f.site, f.timeout, func(ctx context.Context, s string, client *lever.Client) error {
+		if f.postingID == "" {
+			return errors.New("a posting id argument is required (take it from a search result's id)")
+		}
+		p, err := client.GetPosting(ctx, lever.GetPostingParams{Site: s, PostingId: f.postingID})
+		if err != nil {
+			return err
+		}
+		r := toPostingJSON(p)
+		if f.format == "json" {
+			return cli.PrintJSON(r)
+		}
+		printPosting(0, r)
+		return nil
+	})
 }
 
 // postingJSON is the --format json shape for one posting, and the input
@@ -299,36 +182,20 @@ func toPostingJSON(p *lever.Posting) postingJSON {
 	if v, ok := p.CreatedAt.Get(); ok {
 		r.CreatedAt = time.UnixMilli(v).UTC().Format("2006-01-02")
 	}
-	setLocations(&r, postingLocations(p)...)
+	// Prefer the full allLocations list; the primary
+	// location is its first entry when present, so the fallback only matters
+	// for postings that carry a single location field.
+	locs := cats.AllLocations
+	if len(locs) == 0 && cats.Location.Set {
+		locs = []string{cats.Location.Value}
+	}
+	if len(locs) > 0 {
+		r.Location = locs[0]
+	}
+	if len(locs) > 1 {
+		r.Locations = locs
+	}
 	return r
-}
-
-// postingLocations prefers the full allLocations list; the primary
-// location is its first entry when present, so the fallback only matters
-// for postings that carry a single location field.
-func postingLocations(p *lever.Posting) []string {
-	cats := p.Categories.Value
-	if len(cats.AllLocations) > 0 {
-		return cats.AllLocations
-	}
-	if cats.Location.Set {
-		return []string{cats.Location.Value}
-	}
-	return nil
-}
-
-// setLocations fills both the singular Location (first entry, for quick
-// access) and the full Locations array (only when there's more than one,
-// to avoid a redundant one-element array alongside the singular field) —
-// mirrors cmd/workday's setLocations.
-func setLocations(r *postingJSON, locations ...string) {
-	if len(locations) == 0 {
-		return
-	}
-	r.Location = locations[0]
-	if len(locations) > 1 {
-		r.Locations = locations
-	}
 }
 
 // printPosting renders one posting as text. index > 0 numbers the entry
@@ -339,27 +206,25 @@ func printPosting(index int, p postingJSON) {
 	} else {
 		fmt.Println(p.Title)
 	}
-	if p.CreatedAt != "" {
-		fmt.Printf("Created: %s\n", p.CreatedAt)
-	}
-	if p.URL != "" {
-		fmt.Printf("URL: %s\n", p.URL)
-	}
+	printKVs("Created", p.CreatedAt, "URL", p.URL)
 	if len(p.Locations) > 0 {
 		fmt.Println("Locations:")
 		for _, l := range p.Locations {
 			fmt.Printf("  - %s\n", l)
 		}
-	} else if p.Location != "" {
-		fmt.Printf("Location: %s\n", p.Location)
+	} else {
+		printKVs("Location", p.Location)
 	}
-	if p.Team != "" {
-		fmt.Printf("Team: %s\n", p.Team)
-	}
-	if p.Commitment != "" {
-		fmt.Printf("Commitment: %s\n", p.Commitment)
-	}
+	printKVs("Team", p.Team, "Commitment", p.Commitment)
 	if p.Description != "" {
 		fmt.Printf("Description:\n%s\n", p.Description)
+	}
+}
+
+func printKVs(pairs ...string) {
+	for i := 0; i < len(pairs); i += 2 {
+		if pairs[i+1] != "" {
+			fmt.Printf("%s: %s\n", pairs[i], pairs[i+1])
+		}
 	}
 }
