@@ -1,186 +1,126 @@
 package adp_myjobs
 
 import (
-	"context"
 	"net/http"
+	"strings"
 	"testing"
 
+	"github.com/amikai/openings-mcp/internal/provider/httpx"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestGetCareerSiteAndList(t *testing.T) {
+type rtFunc func(*http.Request) (*http.Response, error)
+
+func (f rtFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func newTestClient(t *testing.T, hc *http.Client) *Client {
+	t.Helper()
 	srv := NewMockServer()
 	t.Cleanup(srv.Close)
-
-	c := NewClient(Config{
-		CareerSiteBase: srv.URL,
-		ListingBase:    srv.URL,
-		PageSize:       5,
-	})
-	cs, err := c.GetCareerSite(context.Background(), MockSlug)
-	require.NoError(t, err)
-	assert.Equal(t, "Guitar Center", cs.ClientName)
-	assert.Equal(t, "TEST_MYJOBS_TOKEN", cs.MyJobsToken)
-
-	page, err := c.ListJobRequisitions(context.Background(), MockSlug, ListParams{Top: 5})
-	require.NoError(t, err)
-	require.Equal(t, 3, page.Count)
-	require.Len(t, page.JobRequisitions, 3)
+	return NewClient(Config{HTTPClient: hc, CareerSiteBase: srv.URL, ListingBase: srv.URL, PageSize: 5})
 }
 
-func TestListSearchServerSide(t *testing.T) {
-	srv := NewMockServer()
-	t.Cleanup(srv.Close)
-	c := NewClient(Config{CareerSiteBase: srv.URL, ListingBase: srv.URL})
+func TestClient(t *testing.T) {
+	c, ctx := newTestClient(t, nil), t.Context()
 
-	page, err := c.ListJobRequisitions(context.Background(), MockSlug, ListParams{Search: "teacher", Top: 10})
+	cs, err := c.GetCareerSite(ctx, MockSlug)
 	require.NoError(t, err)
-	require.Equal(t, 1, page.Count)
-	require.Len(t, page.JobRequisitions, 1)
-	assert.Contains(t, page.JobRequisitions[0].Title(), "Teacher")
-}
+	assert.Equal(t, []string{"Guitar Center", "TEST_MYJOBS_TOKEN"}, []string{cs.ClientName, cs.MyJobsToken})
 
-func TestCustomFilterExprShape(t *testing.T) {
-	// The slot code is the field name and clauses AND with "&&"; upstream
-	// answers any other shape with the whole board.
-	assert.Equal(t,
-		"FIELD1 eq 'Pennsylvania' && FIELD2 eq 'Full-time'",
-		filterExpr([]CustomFilter{
-			{Field: "FIELD1", Value: "Pennsylvania"},
-			{Field: "FIELD2", Value: "Full-time"},
-		}),
-	)
-}
-
-func TestGetCustomFilters(t *testing.T) {
-	srv := NewMockServer()
-	t.Cleanup(srv.Close)
-	c := NewClient(Config{CareerSiteBase: srv.URL, ListingBase: srv.URL})
-
-	catalog, err := c.GetCustomFilters(context.Background(), MockSlug)
-	require.NoError(t, err)
-	require.Len(t, catalog.FilterList, 3)
-	assert.Equal(t, "FIELD1", catalog.FilterList[0].Category)
-	assert.Equal(t, "State", catalog.FilterList[0].CategoryLabel)
-	assert.Equal(t, "Pennsylvania", catalog.FilterList[0].FilterList[0].Value)
-}
-
-func TestListWithCustomFilters(t *testing.T) {
-	srv := NewMockServer()
-	t.Cleanup(srv.Close)
-	c := NewClient(Config{CareerSiteBase: srv.URL, ListingBase: srv.URL})
-	ctx := context.Background()
-
-	page, err := c.ListJobRequisitions(ctx, MockSlug, ListParams{
-		CustomFilters: []CustomFilter{{Field: "FIELD1", Value: "Utah"}},
-		Top:           10,
-	})
-	require.NoError(t, err)
-	require.Equal(t, 1, page.Count)
-	assert.Contains(t, page.JobRequisitions[0].Title(), "Teacher")
-
-	// Clauses AND, so a combination no job satisfies is empty.
-	page, err = c.ListJobRequisitions(ctx, MockSlug, ListParams{
-		CustomFilters: []CustomFilter{
-			{Field: "FIELD1", Value: "Utah"},
-			{Field: "FIELD2", Value: "Full-time"},
-		},
-		Top: 10,
-	})
-	require.NoError(t, err)
-	assert.Equal(t, 0, page.Count)
-
-	// $search and a filter are applied together, in one request.
-	page, err = c.ListJobRequisitions(ctx, MockSlug, ListParams{
-		Search:        "teacher",
-		CustomFilters: []CustomFilter{{Field: "FIELD1", Value: "Utah"}},
-		Top:           10,
-	})
-	require.NoError(t, err)
-	assert.Equal(t, 1, page.Count)
-
-	// A value whose case is off matches nothing rather than erroring, which is
-	// why the adapter canonicalizes before sending.
-	page, err = c.ListJobRequisitions(ctx, MockSlug, ListParams{
-		CustomFilters: []CustomFilter{{Field: "FIELD1", Value: "utah"}},
-		Top:           10,
-	})
-	require.NoError(t, err)
-	assert.Equal(t, 0, page.Count)
-}
-
-func TestListUnconfiguredFieldReturnsWholeBoard(t *testing.T) {
-	srv := NewMockServer()
-	t.Cleanup(srv.Close)
-	c := NewClient(Config{CareerSiteBase: srv.URL, ListingBase: srv.URL})
-
-	// The trap this provider is built around: upstream does not reject a slot
-	// code the board never configured, it ignores the filter entirely.
-	page, err := c.ListJobRequisitions(context.Background(), MockSlug, ListParams{
-		CustomFilters: []CustomFilter{{Field: "FIELD9", Value: "anything"}},
-		Top:           10,
-	})
+	page, err := c.ListJobRequisitions(ctx, MockSlug, ListParams{Top: 5})
 	require.NoError(t, err)
 	assert.Equal(t, 3, page.Count)
-}
+	assert.Len(t, page.JobRequisitions, 3)
 
-func TestListEncodesSpacesAsPercent20(t *testing.T) {
-	srv := NewMockServer()
-	t.Cleanup(srv.Close)
-	recorder := &recordingRoundTripper{}
-	c := NewClient(Config{
-		HTTPClient:     &http.Client{Transport: recorder},
-		CareerSiteBase: srv.URL,
-		ListingBase:    srv.URL,
-	})
-
-	_, err := c.ListJobRequisitions(context.Background(), MockSlug, ListParams{
-		Search:        "teacher",
-		CustomFilters: []CustomFilter{{Field: "FIELD1", Value: "Pennsylvania"}},
-		Top:           10,
-	})
+	catalog, err := c.GetCustomFilters(ctx, MockSlug)
 	require.NoError(t, err)
-	require.Len(t, recorder.requests, 2)
+	require.Len(t, catalog.FilterList, 3)
+	first := catalog.FilterList[0]
+	assert.Equal(t, []string{"FIELD1", "State", "Pennsylvania"}, []string{first.Category, first.CategoryLabel, first.FilterList[0].Value})
 
-	// Upstream reads a "+" in $filter as part of the value, not as a space, and
-	// answers the whole unfiltered board. Every facet value with a space would
-	// silently stop filtering, so the raw query must carry %20.
-	raw := recorder.requests[1].URL.RawQuery
-	assert.Contains(t, raw, "%24filter=FIELD1%20eq%20%27Pennsylvania%27")
-	assert.NotContains(t, raw, "+eq+")
-
-	query := recorder.requests[1].URL.Query()
-	assert.Equal(t, "teacher", query.Get("$search"))
-	assert.Equal(t, "FIELD1 eq 'Pennsylvania'", query.Get("$filter"))
-}
-
-func TestGetJobRequisition(t *testing.T) {
-	srv := NewMockServer()
-	t.Cleanup(srv.Close)
-	c := NewClient(Config{CareerSiteBase: srv.URL, ListingBase: srv.URL})
-
-	j, err := c.GetJobRequisition(context.Background(), MockSlug, "1002")
+	j, err := c.GetJobRequisition(ctx, MockSlug, "1002")
 	require.NoError(t, err)
 	assert.Equal(t, "1002", j.ReqIDString())
 	assert.Contains(t, j.Title(), "Teacher")
 	assert.NotEmpty(t, j.JobDescription)
-}
 
-func TestUnknownCareerSite(t *testing.T) {
-	srv := NewMockServer()
-	t.Cleanup(srv.Close)
-	c := NewClient(Config{CareerSiteBase: srv.URL, ListingBase: srv.URL})
-	_, err := c.GetCareerSite(context.Background(), MockUnknownSlug)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "HTTP 400")
-}
+	_, err = c.GetCareerSite(ctx, MockUnknownSlug)
+	var se *httpx.StatusError
+	require.ErrorAs(t, err, &se)
+	assert.Equal(t, http.StatusBadRequest, se.Code)
 
-type recordingRoundTripper struct {
-	requests []*http.Request
-}
+	// The slot code is the field name and clauses AND with "&&"; upstream
+	// answers any other shape with the whole board.
+	assert.Equal(t,
+		"FIELD1 eq 'Pennsylvania' && FIELD2 eq 'Full-time'",
+		filterExpr([]CustomFilter{{"FIELD1", "Pennsylvania"}, {"FIELD2", "Full-time"}}),
+	)
+	for _, tc := range []struct {
+		name      string
+		params    ListParams
+		wantCount int
+		wantTitle string
+	}{
+		{"server search", ListParams{Search: "teacher", Top: 10}, 1, "Teacher"},
+		{"custom filter", ListParams{CustomFilters: []CustomFilter{{"FIELD1", "Utah"}}, Top: 10}, 1, "Teacher"},
+		// Clauses AND, so a combination no job satisfies is empty.
+		{"and mismatch", ListParams{
+			CustomFilters: []CustomFilter{{"FIELD1", "Utah"}, {"FIELD2", "Full-time"}},
+			Top:           10,
+		}, 0, ""},
+		// $search and a filter are applied together, in one request.
+		{"search and filter", ListParams{
+			Search:        "teacher",
+			CustomFilters: []CustomFilter{{"FIELD1", "Utah"}},
+			Top:           10,
+		}, 1, ""},
+		// A value whose case is off matches nothing rather than erroring, which
+		// is why the adapter canonicalizes before sending.
+		{"case sensitive", ListParams{CustomFilters: []CustomFilter{{"FIELD1", "utah"}}, Top: 10}, 0, ""},
+		// The trap this provider is built around: upstream does not reject a
+		// slot code the board never configured, it ignores the filter entirely.
+		{"unconfigured field ignored", ListParams{CustomFilters: []CustomFilter{{"FIELD9", "anything"}}, Top: 10}, 3, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, err := c.ListJobRequisitions(ctx, MockSlug, tc.params)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantCount, p.Count)
+			if tc.wantTitle != "" {
+				assert.Contains(t, p.JobRequisitions[0].Title(), tc.wantTitle)
+			}
+		})
+	}
 
-func (r *recordingRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	r.requests = append(r.requests, req)
-	return http.DefaultTransport.RoundTrip(req)
+	var reqs []*http.Request
+	c2 := newTestClient(t, &http.Client{Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
+		reqs = append(reqs, r)
+		return http.DefaultTransport.RoundTrip(r)
+	})})
+	_, err = c2.ListJobRequisitions(ctx, MockSlug, ListParams{
+		Search:        "teacher",
+		CustomFilters: []CustomFilter{{"FIELD1", "Pennsylvania"}},
+		Top:           10,
+	})
+	require.NoError(t, err)
+	require.Len(t, reqs, 2)
+	// Upstream reads a "+" in $filter as part of the value, not as a space, and
+	// answers the whole unfiltered board. Every facet value with a space would
+	// silently stop filtering, so the raw query must carry %20.
+	raw := reqs[1].URL.RawQuery
+	assert.Contains(t, raw, "%24filter=FIELD1%20eq%20%27Pennsylvania%27")
+	assert.NotContains(t, raw, "+eq+")
+	assert.Equal(t, "teacher", reqs[1].URL.Query().Get("$search"))
+	assert.Equal(t, "FIELD1 eq 'Pennsylvania'", reqs[1].URL.Query().Get("$filter"))
+
+	require.GreaterOrEqual(t, len(Companies), 5)
+	seen := map[string]bool{}
+	for _, co := range Companies {
+		assert.Equal(t, strings.ToLower(co.Slug), co.Slug)
+		assert.False(t, seen[co.Slug], "duplicate slug %q", co.Slug)
+		assert.NotEmpty(t, co.Name)
+		assert.Contains(t, co.CareersURL(), co.Slug)
+		seen[co.Slug] = true
+	}
+	assert.Contains(t, CompaniesBySlug, "guitarcenterexternal")
 }

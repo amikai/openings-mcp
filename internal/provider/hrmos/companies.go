@@ -3,10 +3,8 @@ package hrmos
 import (
 	_ "embed"
 	"fmt"
-	"slices"
-	"strings"
 
-	"github.com/goccy/go-yaml"
+	"github.com/amikai/openings-mcp/internal/provider/roster"
 )
 
 //go:embed companies.yaml
@@ -21,45 +19,22 @@ type RosterCompany struct {
 	Slug string `yaml:"slug" json:"slug"`
 }
 
-// careersURLTpl formats an HRMOS jobs page URL (e.g. "https://hrmos.co/pages/moneyforward/jobs").
-const careersURLTpl = "https://hrmos.co/pages/%s/jobs"
-
 // CareersURL returns the company's human-facing jobs page, e.g.
 // https://hrmos.co/pages/moneyforward/jobs.
 func (c RosterCompany) CareersURL() string {
-	return fmt.Sprintf(careersURLTpl, c.Slug)
+	return fmt.Sprintf("https://hrmos.co/pages/%s/jobs", c.Slug)
 }
 
-// Companies holds every confirmed HRMOS company, sorted by company name.
-var Companies = mustLoadCompanies()
-
-// CompaniesBySlug looks up a confirmed company by slug. Keys are
-// lowercased, so callers must lowercase their input before indexing.
-var CompaniesBySlug = buildSlugIndex(Companies)
-
-// mustLoadCompanies parses the embedded companies.yaml. A parse failure is
-// a build-time bug in a file this package owns, not a runtime condition to
-// recover from.
-func mustLoadCompanies() []RosterCompany {
-	var cs []RosterCompany
-	if err := yaml.Unmarshal(companiesYAML, &cs); err != nil {
-		panic(fmt.Sprintf("hrmos: parse companies.yaml: %v", err))
-	}
-	slices.SortFunc(cs, func(a, b RosterCompany) int { return strings.Compare(a.Name, b.Name) })
-	return cs
-}
+var (
+	Companies = roster.MustLoad("hrmos", companiesYAML, func(c RosterCompany) string { return c.Name })
+	// CompaniesBySlug looks up a confirmed company by slug. Keys are
+	// lowercased, so callers must lowercase their input before indexing.
+	CompaniesBySlug = buildSlugIndex(Companies)
+)
 
 // buildSlugIndex keeps the first row on a duplicate slug, so a data bug in
 // companies.yaml degrades to "one entry ignored" rather than an
 // unpredictable pick between rows.
 func buildSlugIndex(cs []RosterCompany) map[string]RosterCompany {
-	m := make(map[string]RosterCompany, len(cs))
-	for _, c := range cs {
-		slug := strings.ToLower(c.Slug)
-		if _, ok := m[slug]; ok {
-			continue
-		}
-		m[slug] = c
-	}
-	return m
+	return roster.Index(cs, func(c RosterCompany) string { return c.Slug })
 }

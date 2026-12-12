@@ -1,238 +1,106 @@
 package avature
 
 import (
-	"context"
-	"errors"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
-func TestSearch(t *testing.T) {
+func TestAvature(t *testing.T) {
 	srv := NewMockServer()
-	defer srv.Close()
-	c := NewClient(srv.URL+"/careers", nil)
+	t.Cleanup(srv.Close)
+	ctx := t.Context()
 
-	res, err := c.Search(context.Background(), nil)
-	if err != nil {
-		t.Fatalf("Search: %v", err)
-	}
-	if len(res.Jobs) != 12 {
-		t.Fatalf("got %d jobs, want 12", len(res.Jobs))
-	}
-	if res.Total != 436 {
-		t.Errorf("Total = %d, want 436", res.Total)
-	}
-	if !res.HasNext {
-		t.Error("HasNext = false, want true")
-	}
-	first := res.Jobs[0]
-	if first.ID != "20873" {
-		t.Errorf("first job ID = %q, want 20873", first.ID)
-	}
-	if want := "Enterprise Services - FXGO Tradedesk, Client Services Specialist - Singapore"; first.Title != want {
-		t.Errorf("first job Title = %q, want %q", first.Title, want)
-	}
-	if first.Location != "Singapore, Singapore" {
-		t.Errorf("first job Location = %q, want Singapore, Singapore", first.Location)
-	}
-	if !strings.Contains(first.URL, "/JobDetail/") {
-		t.Errorf("first job URL = %q, want a JobDetail link", first.URL)
-	}
-}
-
-func TestSearchFiltered(t *testing.T) {
-	srv := NewMockServer()
-	defer srv.Close()
-	c := NewClient(srv.URL+"/careers", nil)
-
-	res, err := c.Search(context.Background(), &SearchRequest{Search: "engineer"})
-	if err != nil {
-		t.Fatalf("Search: %v", err)
-	}
-	if res.Total != 281 {
-		t.Errorf("Total = %d, want 281", res.Total)
-	}
-	if len(res.Jobs) != 12 {
-		t.Errorf("got %d jobs, want 12", len(res.Jobs))
-	}
-	if res.Jobs[0].ID != "18312" {
-		t.Errorf("first job ID = %q, want 18312", res.Jobs[0].ID)
-	}
-}
-
-func TestSearchOffset(t *testing.T) {
-	srv := NewMockServer()
-	defer srv.Close()
-	c := NewClient(srv.URL+"/careers", nil)
-
-	res, err := c.Search(context.Background(), &SearchRequest{Offset: 12})
-	if err != nil {
-		t.Fatalf("Search: %v", err)
-	}
-	if res.Total != 436 {
-		t.Errorf("Total = %d, want 436", res.Total)
-	}
-	if res.Jobs[0].ID != "20826" {
-		t.Errorf("first job ID = %q, want 20826", res.Jobs[0].ID)
-	}
-}
-
-func TestSearchNoResults(t *testing.T) {
-	srv := NewMockServer()
-	defer srv.Close()
-	c := NewClient(srv.URL+"/careers", nil)
-
-	res, err := c.Search(context.Background(), &SearchRequest{Search: "zzzznonexistentkeyword12345"})
-	if err != nil {
-		t.Fatalf("Search: %v", err)
-	}
-	if len(res.Jobs) != 0 {
-		t.Errorf("got %d jobs, want 0", len(res.Jobs))
-	}
-	// The zero-result legend has empty text but keeps aria-label="0 results".
-	if res.Total != 0 {
-		t.Errorf("Total = %d, want 0", res.Total)
-	}
-	if res.HasNext {
-		t.Error("HasNext = true, want false")
-	}
-}
-
-// TestSearchNoLegend covers portals that hide the results legend (Koch):
-// Total is unknowable from one page and reported as -1.
-func TestSearchNoLegend(t *testing.T) {
-	srv := NewMockServer()
-	defer srv.Close()
-	c := NewClient(srv.URL+"/nolegend", nil)
-
-	res, err := c.Search(context.Background(), nil)
-	if err != nil {
-		t.Fatalf("Search: %v", err)
-	}
-	if len(res.Jobs) != 6 {
-		t.Fatalf("got %d jobs, want 6", len(res.Jobs))
-	}
-	if res.Total != -1 {
-		t.Errorf("Total = %d, want -1", res.Total)
-	}
-	if !res.HasNext {
-		t.Error("HasNext = false, want true")
-	}
-	first := res.Jobs[0]
-	if first.ID != "189618" {
-		t.Errorf("first job ID = %q, want 189618", first.ID)
-	}
-	// Koch renders location as a label/value card field.
-	if first.Location != "Atlanta, Georgia" {
-		t.Errorf("first job Location = %q, want Atlanta, Georgia", first.Location)
-	}
-}
-
-// TestSearchJobsTheme covers the article--jobs theme (Avature's own portal)
-// where location is tagged with an address icon in the item footer.
-func TestSearchJobsTheme(t *testing.T) {
-	srv := NewMockServer()
-	defer srv.Close()
-	c := NewClient(srv.URL+"/jobs-theme", nil)
-
-	res, err := c.Search(context.Background(), nil)
-	if err != nil {
-		t.Fatalf("Search: %v", err)
-	}
-	if len(res.Jobs) != 6 {
-		t.Fatalf("got %d jobs, want 6", len(res.Jobs))
-	}
-	if res.Total != 27 {
-		t.Errorf("Total = %d, want 27", res.Total)
-	}
-	first := res.Jobs[0]
-	if first.ID != "9173" {
-		t.Errorf("first job ID = %q, want 9173", first.ID)
-	}
-	if first.Location != "Argentina" {
-		t.Errorf("first job Location = %q, want Argentina", first.Location)
-	}
-}
-
-func TestJobDetail(t *testing.T) {
-	srv := NewMockServer()
-	defer srv.Close()
-	c := NewClient(srv.URL+"/careers", nil)
-
-	d, err := c.JobDetail(context.Background(), "20873")
-	if err != nil {
-		t.Fatalf("JobDetail: %v", err)
-	}
-	if want := "Enterprise Services - FXGO Tradedesk, Client Services Specialist - Singapore"; d.Title != want {
-		t.Errorf("Title = %q, want %q", d.Title, want)
-	}
-	if d.Location() != "Singapore" {
-		t.Errorf("Location() = %q, want Singapore", d.Location())
-	}
-	var refFound bool
-	for _, f := range d.Fields {
-		if f.Label == "Ref #" && f.Value == "10052667" {
-			refFound = true
+	for _, tc := range []struct {
+		path  string
+		id    string
+		title string
+		loc   string
+		req   *SearchRequest
+		n     int
+		total int
+		next  bool
+	}{
+		{"/careers", "20873", "Enterprise Services - FXGO Tradedesk, Client Services Specialist - Singapore", "Singapore, Singapore", nil, 12, 436, true},
+		{"/careers", "18312", "", "", &SearchRequest{Search: "engineer"}, 12, 281, false},
+		{"/careers", "20826", "", "", &SearchRequest{Offset: 12}, 12, 436, false},
+		// The zero-result legend has empty text but keeps aria-label="0 results".
+		{"/careers", "", "", "", &SearchRequest{Search: "zzzznonexistentkeyword12345"}, 0, 0, false},
+		// Portals that hide the results legend (Koch): Total is unknowable from
+		// one page and reported as -1. Koch renders location as a label/value
+		// card field.
+		{"/nolegend", "189618", "", "Atlanta, Georgia", nil, 6, -1, true},
+		// The article--jobs theme (Avature's own portal), where location is
+		// tagged with an address icon in the item footer.
+		{"/jobs-theme", "9173", "", "Argentina", nil, 6, 27, false},
+	} {
+		res, err := NewClient(srv.URL+tc.path, nil).Search(ctx, tc.req)
+		require.NoError(t, err)
+		require.Len(t, res.Jobs, tc.n)
+		assert.Equal(t, tc.total, res.Total)
+		if tc.next || tc.n == 0 {
+			assert.Equal(t, tc.next, res.HasNext)
+		}
+		if tc.id != "" {
+			assert.Equal(t, tc.id, res.Jobs[0].ID)
+			assert.Contains(t, res.Jobs[0].URL, "/JobDetail/")
+		}
+		if tc.title != "" {
+			assert.Equal(t, tc.title, res.Jobs[0].Title)
+		}
+		if tc.loc != "" {
+			assert.Equal(t, tc.loc, res.Jobs[0].Location)
 		}
 	}
-	if !refFound {
-		t.Errorf("Fields = %v, want a Ref # 10052667 entry", d.Fields)
-	}
-	if !strings.Contains(d.DescriptionHTML, "FXGO") {
-		t.Error("DescriptionHTML does not mention FXGO")
-	}
-	if want := srv.URL + "/careers/JobDetail/job/20873"; d.URL != want {
-		t.Errorf("URL = %q, want %q", d.URL, want)
-	}
-}
 
-// TestJobDetailFieldsTheme covers a portal (Koch) whose description sits
-// directly in a details section without a rich-text field wrapper, with
-// tenant-specific labels like "Location(s)" and a brand "Company" field.
-func TestJobDetailFieldsTheme(t *testing.T) {
-	srv := NewMockServer()
-	defer srv.Close()
 	c := NewClient(srv.URL+"/careers", nil)
+	d, err := c.JobDetail(ctx, "20873")
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		"Enterprise Services - FXGO Tradedesk, Client Services Specialist - Singapore",
+		"Singapore",
+		srv.URL + "/careers/JobDetail/job/20873",
+	}, []string{d.Title, d.Location(), d.URL})
+	assert.Contains(t, d.Fields, Field{Label: "Ref #", Value: "10052667"})
+	assert.Contains(t, d.DescriptionHTML, "FXGO")
 
-	d, err := c.JobDetail(context.Background(), "161128")
-	if err != nil {
-		t.Fatalf("JobDetail: %v", err)
-	}
-	if want := "Operational Technology (OT) Security Engineer"; d.Title != want {
-		t.Errorf("Title = %q, want %q", d.Title, want)
-	}
-	if d.Location() != "Zhuhai, Guangdong" {
-		t.Errorf("Location() = %q, want Zhuhai, Guangdong", d.Location())
-	}
-	if d.Company() != "Molex" {
-		t.Errorf("Company() = %q, want Molex", d.Company())
-	}
-	if !strings.Contains(d.DescriptionHTML, "OT Security Engineer") {
-		t.Error("DescriptionHTML does not contain the role text")
-	}
+	// A portal (Koch) whose description sits directly in a details section
+	// without a rich-text field wrapper, with tenant-specific labels like
+	// "Location(s)" and a brand "Company" field.
+	d2, err := c.JobDetail(ctx, "161128")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"Operational Technology (OT) Security Engineer", "Zhuhai, Guangdong", "Molex"}, []string{d2.Title, d2.Location(), d2.Company()})
+	assert.Contains(t, d2.DescriptionHTML, "OT Security Engineer")
 	// Metadata removed from the description must still be in Fields only.
-	if strings.Contains(d.DescriptionHTML, "Career Field") {
-		t.Error("DescriptionHTML still contains the Career Field metadata")
-	}
-}
+	assert.NotContains(t, d2.DescriptionHTML, "Career Field")
 
-func TestJobDetailNotFound(t *testing.T) {
-	srv := NewMockServer()
-	defer srv.Close()
-	c := NewClient(srv.URL+"/careers", nil)
-
-	_, err := c.JobDetail(context.Background(), "999999999")
-	if !errors.Is(err, ErrJobNotFound) {
-		t.Fatalf("err = %v, want ErrJobNotFound", err)
+	_, err = c.JobDetail(ctx, "999999999")
+	require.ErrorIs(t, err, ErrJobNotFound)
+	for _, bad := range []string{"abc", ""} {
+		_, err = c.JobDetail(ctx, bad)
+		require.Error(t, err)
 	}
-}
 
-func TestJobDetailRejectsNonNumericID(t *testing.T) {
-	c := NewClient("https://example.avature.net/careers", nil)
-	if _, err := c.JobDetail(context.Background(), "abc"); err == nil {
-		t.Fatal("want error for non-numeric id")
+	require.NotEmpty(t, Companies)
+	for _, co := range Companies {
+		got, ok := CompaniesBySlug[strings.ToLower(co.Slug())]
+		require.True(t, ok)
+		assert.Equal(t, co.Name, got.Name)
 	}
-	if _, err := c.JobDetail(context.Background(), ""); err == nil {
-		t.Fatal("want error for empty id")
+	for _, data := range []string{
+		`[{"company":"","url":"https://x.avature.net/careers"}]`,
+		`[{"company":"X","url":"http://x.avature.net/careers"}]`,
+		`[{"company":"X","url":"https://x.avature.net"}]`,
+		`[{"company":"X","url":"https://x.avature.net/en_US"}]`,
+		`[{"company":"X","url":"https://x.avature.net/en_US/careers"}]`,
+		`[{"company":"X","url":"https://x.avature.net/careers/"}]`,
+		`[{"company":"A","url":"https://x.avature.net/careers"},{"company":"B","url":"https://x.avature.net/careers"}]`,
+		`[{"company":"A","url":"https://x.avature.net/careers"},{"company":"A","url":"https://y.avature.net/careers"}]`,
+		`[{"company":"B","url":"https://b.avature.net/careers"},{"company":"A","url":"https://a.avature.net/careers"}]`,
+	} {
+		_, err := loadCompanies([]byte(data))
+		assert.Error(t, err, data)
 	}
 }

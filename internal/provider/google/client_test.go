@@ -7,12 +7,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestJobs(t *testing.T) {
+func TestClient(t *testing.T) {
 	srv := NewMockServer()
 	defer srv.Close()
 	c := NewClient(srv.URL, srv.Client())
 
-	got, err := c.Jobs(t.Context(), &JobsRequest{
+	gotJobs, err := c.Jobs(t.Context(), &JobsRequest{
 		Query:          "software engineer",
 		Locations:      []string{"Taiwan"},
 		EmploymentType: []string{"FULL_TIME"},
@@ -20,18 +20,9 @@ func TestJobs(t *testing.T) {
 		Page:           1,
 	})
 	require.NoError(t, err)
+	assert.Equal(t, &JobsResponse{Jobs: wantJobs}, gotJobs)
 
-	want := &JobsResponse{Jobs: wantJobs}
-	assert.Equal(t, want, got)
-}
-
-func TestJobDetail(t *testing.T) {
-	srv := NewMockServer()
-	defer srv.Close()
-	c := NewClient(srv.URL, srv.Client())
-
-	got, err := c.JobDetail(t.Context(), "106863362666570438")
+	gotDetail, err := c.JobDetail(t.Context(), "106863362666570438")
 	require.NoError(t, err)
-
-	assert.Equal(t, wantDetail, got)
+	assert.Equal(t, wantDetail, gotDetail)
 }

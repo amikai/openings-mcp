@@ -7,152 +7,133 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestSearchJobs(t *testing.T) {
+func TestClient(t *testing.T) {
 	srv := NewMockServer()
-	defer srv.Close()
-
-	client, err := NewClient(srv.URL)
+	t.Cleanup(srv.Close)
+	c, err := NewClient(srv.URL)
 	require.NoError(t, err)
+	ctx := t.Context()
 
-	res, err := client.SearchJobs(t.Context(), SearchJobsParams{Limit: NewOptInt(2)})
+	res, err := c.SearchJobs(ctx, SearchJobsParams{Limit: NewOptInt(2)})
 	require.NoError(t, err)
-
-	list, ok := res.(*JobList)
-	require.True(t, ok, "expected a JobList, got %T", res)
-
-	assert.Equal(t, 1, list.Page)
-	assert.Equal(t, 2, list.Limit)
-	assert.Equal(t, 22207, list.Total)
-	assert.True(t, list.HasMore)
+	list := res.(*JobList)
+	assert.Equal(t, []any{1, 2, 22207, true}, []any{list.Page, list.Limit, list.Total, list.HasMore})
 	require.Len(t, list.Data, 2)
-
 	first := list.Data[0]
-	assert.Equal(t, "material-project-manager-at-general-atomics-6b4b2cac", first.Slug)
-	assert.Equal(t, "Material Project Manager", first.Title.Value)
-	assert.Equal(t, JobWorkArrangementOnsite, first.WorkArrangement)
-	// schedule_type stays a plain string: the upstream documents the domain
-	// in prose but leaves the field open.
-	assert.Equal(t, "9_day_fortnight", first.ScheduleType.Value)
-	// Descriptions are Markdown, never HTML.
+	require.Len(t, first.Locations, 1)
+	assert.Equal(t, []any{
+		"material-project-manager-at-general-atomics-6b4b2cac",
+		"Material Project Manager",
+		JobWorkArrangementOnsite,
+		"9_day_fortnight",
+		"Poway",
+		"United States",
+		"onsite",
+		true,
+		"general-atomics",
+		"onsite",
+		false,
+	},
+		[]any{
+			first.Slug,
+			first.Title.Value,
+			first.WorkArrangement,
+			first.ScheduleType.Value,
+			first.Locations[0].City.Value,
+			first.Locations[0].Country.Value,
+			first.Locations[0].WorkArrangement.Value,
+			first.Locations[0].IsPrimary.Value,
+			first.Company.Value.Slug,
+			first.Company.Value.RemoteLevel.Value,
+			first.Company.Value.HiresWorldwide.Value,
+		})
+	// schedule_type stays a plain string: the upstream documents the domain in
+	// prose but leaves the field open. Descriptions are Markdown, never HTML.
 	assert.Contains(t, first.Description.Value, "## ")
 	assert.NotContains(t, first.Description.Value, "<p")
 
-	require.Len(t, first.Locations, 1)
-	assert.Equal(t, "Poway", first.Locations[0].City.Value)
-	assert.Equal(t, "United States", first.Locations[0].Country.Value)
-	assert.Equal(t, "onsite", first.Locations[0].WorkArrangement.Value)
-	assert.True(t, first.Locations[0].IsPrimary.Value)
-
-	assert.Equal(t, "general-atomics", first.Company.Value.Slug)
-	assert.Equal(t, "onsite", first.Company.Value.RemoteLevel.Value)
-	assert.False(t, first.Company.Value.HiresWorldwide.Value)
-}
-
-func TestSearchJobsFiltered(t *testing.T) {
-	srv := NewMockServer()
-	defer srv.Close()
-
-	client, err := NewClient(srv.URL)
-	require.NoError(t, err)
-
-	res, err := client.SearchJobs(t.Context(), SearchJobsParams{
+	// The filters narrow the board server-side, from 22207 to 3.
+	fres, err := c.SearchJobs(ctx, SearchJobsParams{
 		WorkArrangement: NewOptString("remote"),
 		Country:         NewOptString("Germany"),
 		Schedule:        NewOptString("4_day_week"),
 		Limit:           NewOptInt(2),
 	})
 	require.NoError(t, err)
-
-	list, ok := res.(*JobList)
-	require.True(t, ok, "expected a JobList, got %T", res)
-
-	// The filters narrow the board server-side, from 22207 to 3.
-	assert.Equal(t, 3, list.Total)
-	require.Len(t, list.Data, 2)
-	for _, job := range list.Data {
+	flist := fres.(*JobList)
+	assert.Equal(t, 3, flist.Total)
+	require.Len(t, flist.Data, 2)
+	for _, job := range flist.Data {
 		assert.Equal(t, JobWorkArrangementRemote, job.WorkArrangement)
 		assert.Equal(t, "4_day_week", job.ScheduleType.Value)
 	}
-
 	// country matches any location regardless of that location's own
 	// arrangement, so the filter pair does not mean "remote-workable from
-	// Germany": this job's German location is an onsite Berlin office and
-	// its remote-allowed location is France.
-	leaked := list.Data[1]
-	assert.Equal(t, "Netherlands", leaked.Company.Value.Country.Value)
+	// Germany": this job's German location is an onsite Berlin office and its
+	// remote-allowed location is France.
+	leaked := flist.Data[1]
 	require.Len(t, leaked.Locations, 2)
-	assert.Equal(t, "France", leaked.Locations[0].Country.Value)
-	assert.Equal(t, "remote", leaked.Locations[0].WorkArrangement.Value)
-	assert.Equal(t, "Germany", leaked.Locations[1].Country.Value)
-	assert.Equal(t, "onsite", leaked.Locations[1].WorkArrangement.Value)
-}
-
-func TestSearchJobsInvalidSort(t *testing.T) {
-	srv := NewMockServer()
-	defer srv.Close()
-
-	client, err := NewClient(srv.URL)
-	require.NoError(t, err)
-
-	res, err := client.SearchJobs(t.Context(), SearchJobsParams{Sort: NewOptSearchJobsSort("bogus")})
-	require.NoError(t, err)
+	assert.Equal(t, []string{
+		"Netherlands",
+		"France",
+		"remote",
+		"Germany",
+		"onsite",
+	},
+		[]string{
+			leaked.Company.Value.Country.Value,
+			leaked.Locations[0].Country.Value,
+			leaked.Locations[0].WorkArrangement.Value,
+			leaked.Locations[1].Country.Value,
+			leaked.Locations[1].WorkArrangement.Value,
+		})
 
 	// An unrecognized sort is a hard 400, not a fallback to the default.
-	errRes, ok := res.(*ErrorResponse)
-	require.True(t, ok, "expected an ErrorResponse, got %T", res)
-	assert.Equal(t, 400, errRes.Error.Code)
-	assert.Equal(t, "invalid sort", errRes.Error.Message)
-}
-
-func TestGetJob(t *testing.T) {
-	srv := NewMockServer()
-	defer srv.Close()
-
-	client, err := NewClient(srv.URL)
+	ires, err := c.SearchJobs(ctx, SearchJobsParams{Sort: NewOptSearchJobsSort("bogus")})
 	require.NoError(t, err)
+	assert.Equal(t, []any{400, "invalid sort"}, []any{ires.(*ErrorResponse).Error.Code, ires.(*ErrorResponse).Error.Message})
 
-	res, err := client.GetJob(t.Context(), GetJobParams{Slug: MockJobSlug})
+	dres, err := c.GetJob(ctx, GetJobParams{Slug: MockJobSlug})
 	require.NoError(t, err)
-
-	job, ok := res.(*Job)
-	require.True(t, ok, "expected a Job, got %T", res)
-
-	assert.Equal(t, MockJobSlug, job.Slug)
-	assert.Equal(t, "Senior Infrastructure Engineer", job.Title.Value)
-	assert.Equal(t, JobWorkArrangementRemote, job.WorkArrangement)
-	assert.Equal(t, JobContractTypePermanent, job.ContractType.Value)
-	assert.Equal(t, 32, job.HoursPerWeekMin.Value)
-
-	// Fully remote with no office: locations is absent, not empty — which is
-	// why it cannot be a required field.
+	job := dres.(*Job)
+	// Fully remote with no office: locations is absent, not empty, which is why
+	// it cannot be a required field. Salary is in cents, unlike the whole-dollar
+	// salary_min/salary_max query filters: 16459500 is $164,595/year.
 	assert.Empty(t, job.Locations)
-	assert.Equal(t, []string{"UTC+0"}, job.Timezones)
+	assert.Equal(t, []any{
+		MockJobSlug,
+		"Senior Infrastructure Engineer",
+		JobWorkArrangementRemote,
+		JobContractTypePermanent,
+		32,
+		[]string{"UTC+0"},
+		int64(16459500),
+		int64(21274400),
+		"USD",
+		JobSalaryPeriodYear,
+		"asynchronous-communication",
+		"buffer",
+		"fully-remote",
+		true,
+	},
+		[]any{
+			job.Slug,
+			job.Title.Value,
+			job.WorkArrangement,
+			job.ContractType.Value,
+			job.HoursPerWeekMin.Value,
+			job.Timezones,
+			job.SalaryMin.Value,
+			job.SalaryMax.Value,
+			job.SalaryCurrency.Value,
+			job.SalaryPeriod.Value,
+			job.Skills[0].Slug,
+			job.Company.Value.Slug,
+			job.Company.Value.RemoteLevel.Value,
+			job.Company.Value.HiresWorldwide.Value,
+		})
 
-	// Salary is in cents, unlike the whole-dollar salary_min/salary_max
-	// query filters: 16459500 is $164,595/year.
-	assert.Equal(t, int64(16459500), job.SalaryMin.Value)
-	assert.Equal(t, int64(21274400), job.SalaryMax.Value)
-	assert.Equal(t, "USD", job.SalaryCurrency.Value)
-	assert.Equal(t, JobSalaryPeriodYear, job.SalaryPeriod.Value)
-
-	assert.Equal(t, "asynchronous-communication", job.Skills[0].Slug)
-	assert.Equal(t, "buffer", job.Company.Value.Slug)
-	assert.Equal(t, "fully-remote", job.Company.Value.RemoteLevel.Value)
-	assert.True(t, job.Company.Value.HiresWorldwide.Value)
-}
-
-func TestGetJobNotFound(t *testing.T) {
-	srv := NewMockServer()
-	defer srv.Close()
-
-	client, err := NewClient(srv.URL)
+	nf, err := c.GetJob(ctx, GetJobParams{Slug: MockUnknownJobSlug})
 	require.NoError(t, err)
-
-	res, err := client.GetJob(t.Context(), GetJobParams{Slug: MockUnknownJobSlug})
-	require.NoError(t, err)
-
-	errRes, ok := res.(*ErrorResponse)
-	require.True(t, ok, "expected an ErrorResponse, got %T", res)
-	assert.Equal(t, 404, errRes.Error.Code)
-	assert.Equal(t, "Job not found", errRes.Error.Message)
+	assert.Equal(t, []any{404, "Job not found"}, []any{nf.(*ErrorResponse).Error.Code, nf.(*ErrorResponse).Error.Message})
 }

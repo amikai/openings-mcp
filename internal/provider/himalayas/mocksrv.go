@@ -1,28 +1,23 @@
+// Package himalayas provides a client for the Himalayas remote-jobs board
+// API. See openapi.yaml for the API surface and its deviations from the
+// official published spec.
 package himalayas
 
 import (
-	_ "embed"
+	"embed"
 	"net/http"
 	"net/http/httptest"
+
+	"github.com/amikai/openings-mcp/internal/provider/mockhttp"
 )
 
-//go:embed testdata/browse_rsp.json
-var mockBrowseRsp []byte
+//go:embed testdata/*.json
+var mockFS embed.FS
 
-//go:embed testdata/search_rsp.json
-var mockSearchRsp []byte
-
-//go:embed testdata/search_filtered_rsp.json
-var mockSearchFilteredRsp []byte
-
-//go:embed testdata/search_company_rsp.json
-var mockSearchCompanyRsp []byte
-
-//go:embed testdata/search_invalid_country_rsp.json
-var mockSearchInvalidCountryRsp []byte
-
-//go:embed testdata/search_unknown_company_rsp.json
-var mockSearchUnknownCompanyRsp []byte
+func fixture(name string) []byte {
+	b, _ := mockFS.ReadFile("testdata/" + name)
+	return b
+}
 
 // MockUnknownCompany is a company slug deliberately absent from Himalayas,
 // matching the quirk captured in testdata/search_unknown_company_rsp.json:
@@ -35,38 +30,22 @@ const MockUnknownCompany = "this-company-does-not-exist-xyz"
 // were captured live on 2026-07-18 (see testdata/*.hurl). The caller owns
 // the server and must Close it.
 func NewMockServer() *httptest.Server {
-	mux := http.NewServeMux()
-
-	mux.HandleFunc("/jobs/api", serveMockJSON(mockBrowseRsp))
-
-	mux.HandleFunc("/jobs/api/search", func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query()
-		switch {
-		case q.Get("country") == "Narnia":
-			serveMockError(w, mockSearchInvalidCountryRsp)
-		case q.Get("company") == MockUnknownCompany:
-			serveMockError(w, mockSearchUnknownCompanyRsp)
-		case q.Get("company") == "leland":
-			serveMockJSON(mockSearchCompanyRsp)(w, r)
-		case q.Get("country") == "US":
-			serveMockJSON(mockSearchFilteredRsp)(w, r)
-		default:
-			serveMockJSON(mockSearchRsp)(w, r)
-		}
+	return mockhttp.Server(map[string]http.HandlerFunc{
+		"/jobs/api": mockhttp.JSON(fixture("browse_rsp.json")),
+		"/jobs/api/search": func(w http.ResponseWriter, r *http.Request) {
+			q := r.URL.Query()
+			code, f := http.StatusOK, "search_rsp.json"
+			switch {
+			case q.Get("country") == "Narnia":
+				code, f = http.StatusBadRequest, "search_invalid_country_rsp.json"
+			case q.Get("company") == MockUnknownCompany:
+				code, f = http.StatusBadRequest, "search_unknown_company_rsp.json"
+			case q.Get("company") == "leland":
+				f = "search_company_rsp.json"
+			case q.Get("country") == "US":
+				f = "search_filtered_rsp.json"
+			}
+			mockhttp.WriteJSON(w, code, fixture(f))
+		},
 	})
-
-	return httptest.NewServer(mux)
-}
-
-func serveMockJSON(data []byte) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.Write(data)
-	}
-}
-
-func serveMockError(w http.ResponseWriter, data []byte) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusBadRequest)
-	w.Write(data)
 }

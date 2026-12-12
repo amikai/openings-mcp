@@ -1,37 +1,23 @@
 package hrmos
 
 import (
-	_ "embed"
+	"embed"
 	"net/http"
 	"net/http/httptest"
+
+	"github.com/amikai/openings-mcp/internal/provider/mockhttp"
 )
 
-//go:embed testdata/jobs_p1_rsp.html
-var mockJobsP1Rsp []byte
+//go:embed testdata/*.html
+var mockFS embed.FS
 
-//go:embed testdata/jobs_p2_rsp.html
-var mockJobsP2Rsp []byte
-
-//go:embed testdata/jobs_p3_rsp.html
-var mockJobsP3Rsp []byte
-
-//go:embed testdata/jobs_p4_rsp.html
-var mockJobsP4Rsp []byte
-
-//go:embed testdata/jobs_small_rsp.html
-var mockJobsSmallRsp []byte
-
-//go:embed testdata/jobs_nofacets_rsp.html
-var mockJobsNofacetsRsp []byte
-
-//go:embed testdata/job_detail_rsp.html
-var mockJobDetailRsp []byte
-
-//go:embed testdata/job_detail_salary_rsp.html
-var mockJobDetailSalaryRsp []byte
-
-//go:embed testdata/job_detail_shinsotsu_rsp.html
-var mockJobDetailShinsotsuRsp []byte
+func mustMock(name string) []byte {
+	b, err := mockFS.ReadFile("testdata/" + name)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
 
 // Mock tenant slugs and job IDs, matching the captured fixtures.
 const (
@@ -53,51 +39,25 @@ const (
 // fixture responses, so tests never hit the real site. The caller owns the
 // server and must Close it.
 func NewMockServer() *httptest.Server {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/pages/{slug}/jobs", func(w http.ResponseWriter, r *http.Request) {
-		slug := r.PathValue("slug")
-		switch slug {
-		case MockSlugPaged:
-			serveMockJobsPage(w, r)
-		case MockSlugSmall:
-			serveMockHTML(w, mockJobsSmallRsp)
-		case MockSlugNoFacets:
-			serveMockHTML(w, mockJobsNofacetsRsp)
-		default:
-			http.NotFound(w, r)
-		}
+	p1 := mockhttp.HTML(mustMock("jobs_p1_rsp.html"))
+	return mockhttp.Server(map[string]http.HandlerFunc{
+		// moneyforward's paged dump, routed by ?page=.
+		"/pages/" + MockSlugPaged + "/jobs": mockhttp.QuerySwitch(
+			"page",
+			map[string]http.HandlerFunc{
+				"":  p1,
+				"1": p1,
+				"2": mockhttp.HTML(mustMock("jobs_p2_rsp.html")),
+				"3": mockhttp.HTML(mustMock("jobs_p3_rsp.html")),
+			},
+			mockhttp.HTML(mustMock("jobs_p4_rsp.html")),
+		),
+		"/pages/" + MockSlugSmall + "/jobs":                           mockhttp.HTML(mustMock("jobs_small_rsp.html")),
+		"/pages/" + MockSlugNoFacets + "/jobs":                        mockhttp.HTML(mustMock("jobs_nofacets_rsp.html")),
+		"/pages/{slug}/jobs":                                          http.NotFound,
+		"/pages/" + MockSlugPaged + "/jobs/" + MockJobID:              mockhttp.HTML(mustMock("job_detail_rsp.html")),
+		"/pages/" + MockSlugSmall + "/jobs/" + MockJobIDSalary:        mockhttp.HTML(mustMock("job_detail_salary_rsp.html")),
+		"/pages/" + MockSlugShinsotsu + "/jobs/" + MockJobIDShinsotsu: mockhttp.HTML(mustMock("job_detail_shinsotsu_rsp.html")),
+		"/pages/{slug}/jobs/{id}":                                     http.NotFound,
 	})
-	mux.HandleFunc("/pages/{slug}/jobs/{id}", func(w http.ResponseWriter, r *http.Request) {
-		slug, id := r.PathValue("slug"), r.PathValue("id")
-		switch {
-		case slug == MockSlugPaged && id == MockJobID:
-			serveMockHTML(w, mockJobDetailRsp)
-		case slug == MockSlugSmall && id == MockJobIDSalary:
-			serveMockHTML(w, mockJobDetailSalaryRsp)
-		case slug == MockSlugShinsotsu && id == MockJobIDShinsotsu:
-			serveMockHTML(w, mockJobDetailShinsotsuRsp)
-		default:
-			http.NotFound(w, r)
-		}
-	})
-	return httptest.NewServer(mux)
-}
-
-// serveMockJobsPage routes moneyforward's paged dump by ?page=.
-func serveMockJobsPage(w http.ResponseWriter, r *http.Request) {
-	switch r.URL.Query().Get("page") {
-	case "", "1":
-		serveMockHTML(w, mockJobsP1Rsp)
-	case "2":
-		serveMockHTML(w, mockJobsP2Rsp)
-	case "3":
-		serveMockHTML(w, mockJobsP3Rsp)
-	default:
-		serveMockHTML(w, mockJobsP4Rsp)
-	}
-}
-
-func serveMockHTML(w http.ResponseWriter, data []byte) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Write(data)
 }
