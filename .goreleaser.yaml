@@ -54,7 +54,7 @@ dockers_v2:
       org.opencontainers.image.description: 'MCP server for searching job listings across job boards and company career sites'
       org.opencontainers.image.source: 'https://github.com/amikai/openings-mcp'
       org.opencontainers.image.version: '{{ .Version }}'
-      org.opencontainers.image.licenses: MIT
+      org.opencontainers.image.licenses: LicenseRef-MITNC-1.0
 
 checksum:
   name_template: checksums.txt
