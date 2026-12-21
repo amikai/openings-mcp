@@ -6,177 +6,119 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
-	"github.com/jaytaylor/html2text"
 	"github.com/peterbourgon/ff/v4"
 	"github.com/peterbourgon/ff/v4/ffhelp"
 
+	"github.com/amikai/openings-mcp/internal/cli"
 	cake "github.com/amikai/openings-mcp/internal/provider/cake"
 )
 
-// main issues a single SearchJobs request built entirely from flags, then
-// fetches GetJobDetail for every job the search returned.
 func main() {
-	os.Exit(run())
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 }
 
-func run() int {
+// run issues a single SearchJobs request built entirely from flags, then
+// fetches GetJobDetail for every job the search returned.
+func run() error {
 	fs := ff.NewFlagSet("cake")
-	var (
-		timeout        = fs.DurationLong("timeout", 60*time.Second, "request timeout")
-		keyword        = fs.StringLong("keyword", "", "free-text keyword search (empty browses all jobs)")
-		sortBy         = fs.StringEnumLong("sort", usageWithChoices("Sort order", choices(cake.JobSearchRequestSortBy("").AllValues())), choices(cake.JobSearchRequestSortBy("").AllValues())...)
-		page           = fs.IntLong("page", 0, "1-based page number (0 = unset, server default)")
-		perPage        = fs.IntLong("per-page", 10, "jobs per page (0 = unset, server default 20)")
-		locations      = fs.StringSetLong("location", "Location name as shown on cake.me, e.g. Taiwan (repeatable)")
-		professions    = fs.StringSetLong("profession", "Profession slug, e.g. it_back-end-engineer (repeatable)")
-		jobTypes       = fs.StringSetLong("job-type", usageWithChoices("Employment type (repeatable)", choices(cake.JobSearchFiltersJobTypesItem("").AllValues())))
-		seniorities    = fs.StringSetLong("seniority", usageWithChoices("Seniority level (repeatable)", choices(cake.JobSearchFiltersSeniorityLevelsItem("").AllValues())))
-		years          = fs.StringSetLong("years", usageWithChoices("Years of experience bucket (repeatable)", choices(cake.JobSearchFiltersYearOfSeniorityItem("").AllValues())))
-		managements    = fs.StringSetLong("management", usageWithChoices("Number of people managed (repeatable)", choices(cake.JobSearchFiltersNumberOfManagementItem("").AllValues())))
-		remotes        = fs.StringSetLong("remote", usageWithChoices("Remote-work policy (repeatable)", choices(cake.JobSearchFiltersRemoteItem("").AllValues())))
-		inclusivities  = fs.StringSetLong("inclusivity", usageWithChoices("Inclusive-hiring trait (repeatable)", choices(cake.JobSearchFiltersInclusivityTraitsItem("").AllValues())))
-		langs          = fs.StringSetLong("lang", "Job description language, e.g. English, Chinese (repeatable)")
-		salaryType     = fs.StringEnumLong("salary-type", usageWithChoices("Salary period", choices(cake.JobSearchFiltersSalaryType("").AllValues())), enumChoices(cake.JobSearchFiltersSalaryType("").AllValues())...)
-		salaryCurrency = fs.StringEnumLong("salary-currency", usageWithChoices("Salary currency", choices(cake.JobSearchFiltersSalaryCurrency("").AllValues())), enumChoices(cake.JobSearchFiltersSalaryCurrency("").AllValues())...)
-		salaryMin      = fs.IntLong("salary-min", 0, "minimum salary (0 = unset)")
-		salaryMax      = fs.IntLong("salary-max", 0, "maximum salary (0 = unset)")
-		companySizes   = fs.StringSetLong("company-size", usageWithChoices("Company size bucket (repeatable)", choices(cake.JobSearchFiltersPageNumberOfEmployeesItem("").AllValues())))
-		sectors        = fs.StringSetLong("sector", "Company sector slug, e.g. tech_software (repeatable)")
-		techLabels     = fs.StringSetLong("tech-label", "Technology the company uses, e.g. go (repeatable)")
-	)
+	var f searchFlags
+	timeout := fs.DurationLong("timeout", 60*time.Second, "request timeout")
+	fs.StringVar(&f.keyword, 0, "keyword", "", "free-text keyword search (empty browses all jobs)")
+	enumFlag(fs, &f.sort, "sort", "Sort order", cake.JobSearchRequestSortBy(""), false)
+	fs.IntVar(&f.page, 0, "page", 0, "1-based page number (0 = unset, server default)")
+	fs.IntVar(&f.perPage, 0, "per-page", 10, "jobs per page (0 = unset, server default 20)")
+	fs.StringSetVar(&f.locations, 0, "location", "Location name as shown on cake.me, e.g. Taiwan (repeatable)")
+	fs.StringSetVar(&f.professions, 0, "profession", "Profession slug, e.g. it_back-end-engineer (repeatable)")
+	setFlag(fs, &f.jobTypes, "job-type", "Employment type (repeatable)", cake.JobSearchFiltersJobTypesItem(""))
+	setFlag(fs, &f.seniorities, "seniority", "Seniority level (repeatable)", cake.JobSearchFiltersSeniorityLevelsItem(""))
+	setFlag(fs, &f.years, "years", "Years of experience bucket (repeatable)", cake.JobSearchFiltersYearOfSeniorityItem(""))
+	setFlag(fs, &f.managements, "management", "Number of people managed (repeatable)", cake.JobSearchFiltersNumberOfManagementItem(""))
+	setFlag(fs, &f.remotes, "remote", "Remote-work policy (repeatable)", cake.JobSearchFiltersRemoteItem(""))
+	setFlag(fs, &f.inclusivities, "inclusivity", "Inclusive-hiring trait (repeatable)", cake.JobSearchFiltersInclusivityTraitsItem(""))
+	fs.StringSetVar(&f.langs, 0, "lang", "Job description language, e.g. English, Chinese (repeatable)")
+	enumFlag(fs, &f.salaryType, "salary-type", "Salary period", cake.JobSearchFiltersSalaryType(""), true)
+	enumFlag(fs, &f.salaryCurrency, "salary-currency", "Salary currency", cake.JobSearchFiltersSalaryCurrency(""), true)
+	fs.IntVar(&f.salaryMin, 0, "salary-min", 0, "minimum salary (0 = unset)")
+	fs.IntVar(&f.salaryMax, 0, "salary-max", 0, "maximum salary (0 = unset)")
+	setFlag(fs, &f.companySizes, "company-size", "Company size bucket (repeatable)", cake.JobSearchFiltersPageNumberOfEmployeesItem(""))
+	fs.StringSetVar(&f.sectors, 0, "sector", "Company sector slug, e.g. tech_software (repeatable)")
+	fs.StringSetVar(&f.techLabels, 0, "tech-label", "Technology the company uses, e.g. go (repeatable)")
+
 	if err := ff.Parse(fs, os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, ffhelp.Flags(fs))
 		if errors.Is(err, ff.ErrHelp) {
-			return 0
+			return nil
 		}
-		fmt.Fprintln(os.Stderr, "err:", err)
-		return 1
-	}
-
-	f := searchFlags{
-		keyword:        *keyword,
-		sort:           *sortBy,
-		page:           *page,
-		perPage:        *perPage,
-		locations:      *locations,
-		professions:    *professions,
-		jobTypes:       *jobTypes,
-		seniorities:    *seniorities,
-		years:          *years,
-		managements:    *managements,
-		remotes:        *remotes,
-		inclusivities:  *inclusivities,
-		langs:          *langs,
-		salaryType:     *salaryType,
-		salaryCurrency: *salaryCurrency,
-		salaryMin:      *salaryMin,
-		salaryMax:      *salaryMax,
-		companySizes:   *companySizes,
-		sectors:        *sectors,
-		techLabels:     *techLabels,
+		return fmt.Errorf("err: %w", err)
 	}
 	req, err := buildSearchRequest(f)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return 1
+		return err
 	}
-
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
 
 	client, err := cake.NewClient("https://api.cake.me")
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return 1
+		return err
 	}
 	search, err := client.SearchJobs(ctx, &req)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return 1
+		return err
 	}
-
 	details := make(map[string]*cake.JobDetail, len(search.Data))
 	for _, job := range search.Data {
 		detail, err := client.GetJobDetail(ctx, cake.GetJobDetailParams{Path: job.Path})
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "job detail %s: %v\n", job.Path, err)
-			return 1
+			return fmt.Errorf("job detail %s: %w", job.Path, err)
 		}
 		details[job.Path] = detail
 	}
-
 	writeReport(os.Stdout, f.keyword, search, details)
-	return 0
+	return nil
 }
 
-// searchFlags carries the parsed flag values into buildSearchRequest.
 type searchFlags struct {
-	keyword        string
-	sort           string
-	page           int
-	perPage        int
-	locations      []string
-	professions    []string
-	jobTypes       []string
-	seniorities    []string
-	years          []string
-	managements    []string
-	remotes        []string
-	inclusivities  []string
-	langs          []string
-	salaryType     string
-	salaryCurrency string
-	salaryMin      int
-	salaryMax      int
-	companySizes   []string
-	sectors        []string
-	techLabels     []string
+	keyword, sort, salaryType, salaryCurrency                                  string
+	page, perPage, salaryMin, salaryMax                                        int
+	locations, professions, jobTypes, seniorities, years, managements, remotes []string
+	inclusivities, langs, companySizes, sectors, techLabels                    []string
+}
+
+type strEnum[T any] interface {
+	~string
+	AllValues() []T
 }
 
 // buildSearchRequest converts flag values into the API request. Enum flags
 // are validated against the generated enum types; empty or zero values leave
 // the corresponding field unset (unfiltered).
 func buildSearchRequest(f searchFlags) (cake.JobSearchRequest, error) {
-	req := cake.JobSearchRequest{
-		Query:  f.keyword,
-		SortBy: cake.JobSearchRequestSortBy(f.sort),
-	}
+	req := cake.JobSearchRequest{Query: f.keyword, SortBy: cake.JobSearchRequestSortBy(f.sort)}
 	if f.page != 0 {
 		req.Page = cake.NewOptInt(f.page)
 	}
 	if f.perPage != 0 {
 		req.PerPage = cake.NewOptInt(f.perPage)
 	}
-
-	req.Filters.Locations = f.locations
-	req.Filters.Professions = f.professions
-	req.Filters.LangNames = f.langs
+	req.Filters.Locations, req.Filters.Professions, req.Filters.LangNames = f.locations, f.professions, f.langs
 
 	var err error
-	if req.Filters.JobTypes, err = toEnums[cake.JobSearchFiltersJobTypesItem](f.jobTypes, "--job-type"); err != nil {
-		return req, err
-	}
-	if req.Filters.SeniorityLevels, err = toEnums[cake.JobSearchFiltersSeniorityLevelsItem](f.seniorities, "--seniority"); err != nil {
-		return req, err
-	}
-	if req.Filters.YearOfSeniority, err = toEnums[cake.JobSearchFiltersYearOfSeniorityItem](f.years, "--years"); err != nil {
-		return req, err
-	}
-	if req.Filters.NumberOfManagement, err = toEnums[cake.JobSearchFiltersNumberOfManagementItem](f.managements, "--management"); err != nil {
-		return req, err
-	}
-	if req.Filters.Remote, err = toEnums[cake.JobSearchFiltersRemoteItem](f.remotes, "--remote"); err != nil {
-		return req, err
-	}
-	if req.Filters.InclusivityTraits, err = toEnums[cake.JobSearchFiltersInclusivityTraitsItem](f.inclusivities, "--inclusivity"); err != nil {
-		return req, err
-	}
-
+	setEnums(&req.Filters.JobTypes, f.jobTypes, "--job-type", &err)
+	setEnums(&req.Filters.SeniorityLevels, f.seniorities, "--seniority", &err)
+	setEnums(&req.Filters.YearOfSeniority, f.years, "--years", &err)
+	setEnums(&req.Filters.NumberOfManagement, f.managements, "--management", &err)
+	setEnums(&req.Filters.Remote, f.remotes, "--remote", &err)
+	setEnums(&req.Filters.InclusivityTraits, f.inclusivities, "--inclusivity", &err)
 	if f.salaryType != "" || f.salaryCurrency != "" || f.salaryMin != 0 || f.salaryMax != 0 {
-		salary := cake.JobSearchFiltersSalary{}
+		var salary cake.JobSearchFiltersSalary
 		if f.salaryType != "" {
 			salary.Type = cake.NewOptJobSearchFiltersSalaryType(cake.JobSearchFiltersSalaryType(f.salaryType))
 		}
@@ -191,93 +133,68 @@ func buildSearchRequest(f searchFlags) (cake.JobSearchRequest, error) {
 		}
 		req.Filters.Salary = cake.NewOptJobSearchFiltersSalary(salary)
 	}
-
 	if len(f.companySizes) > 0 || len(f.sectors) > 0 || len(f.techLabels) > 0 {
 		page := cake.JobSearchFiltersPage{Sectors: f.sectors, TechLabels: f.techLabels}
-		if page.NumberOfEmployees, err = toEnums[cake.JobSearchFiltersPageNumberOfEmployeesItem](f.companySizes, "--company-size"); err != nil {
-			return req, err
-		}
+		setEnums(&page.NumberOfEmployees, f.companySizes, "--company-size", &err)
 		req.Filters.Page = cake.NewOptJobSearchFiltersPage(page)
 	}
-
-	return req, nil
+	return req, err
 }
 
-// toEnums validates each value against T's enum and converts it. A nil or
-// empty input returns nil, leaving the filter unset.
-func toEnums[T interface {
-	~string
-	AllValues() []T
-}](values []string, flag string) ([]T, error) {
-	if len(values) == 0 {
-		return nil, nil
+func setEnums[T strEnum[T]](dst *[]T, values []string, flag string, errp *error) {
+	if *errp != nil || len(values) == 0 {
+		return
 	}
 	var zero T
 	all := zero.AllValues()
-	valid := make(map[string]bool, len(all))
-	for _, v := range all {
-		valid[string(v)] = true
-	}
 	out := make([]T, 0, len(values))
 	for _, v := range values {
-		if !valid[v] {
-			return nil, fmt.Errorf("%s: unknown value %q, one of: %s", flag, v, strings.Join(choices(all), " | "))
+		if !slices.Contains(all, T(v)) {
+			*errp = fmt.Errorf("%s: unknown value %q, one of: %s", flag, v, strings.Join(choices(all), " | "))
+			return
 		}
 		out = append(out, T(v))
 	}
-	return out, nil
+	*dst = out
 }
 
 // choices converts a generated enum's AllValues into flag choice strings.
 func choices[T ~string](values []T) []string {
-	out := make([]string, 0, len(values))
-	for _, v := range values {
-		out = append(out, string(v))
+	out := make([]string, len(values))
+	for i, v := range values {
+		out[i] = string(v)
 	}
 	return out
 }
 
-// enumChoices is choices prefixed with "" so an ff.StringEnum flag can
-// default to unset (no filter) instead of silently falling back to the
-// first real value — ffval.Enum's zero Default only survives initialize()
-// if it's itself in the Valid list.
-func enumChoices[T ~string](values []T) []string {
-	return append([]string{""}, choices(values)...)
+func enumFlag[T strEnum[T]](fs *ff.FlagSet, p *string, name, desc string, zero T, allowEmpty bool) {
+	cs := choices(zero.AllValues())
+	usage := fmt.Sprintf("%s, one of: %s", desc, strings.Join(cs, " | "))
+	if allowEmpty {
+		// Prefix "" so unset stays valid under ffval.Enum.
+		cs = append([]string{""}, cs...)
+	}
+	fs.StringEnumVar(p, 0, name, usage, cs...)
 }
 
-// usageWithChoices appends a comma-separated "one of: ..." list to base.
-func usageWithChoices(base string, choices []string) string {
-	return fmt.Sprintf("%s, one of: %s", base, strings.Join(choices, " | "))
+func setFlag[T strEnum[T]](fs *ff.FlagSet, p *[]string, name, desc string, zero T) {
+	fs.StringSetVar(p, 0, name, fmt.Sprintf("%s, one of: %s", desc, strings.Join(choices(zero.AllValues()), " | ")))
 }
 
 func writeReport(w io.Writer, keyword string, search *cake.JobSearchResponse, details map[string]*cake.JobDetail) {
-	fmt.Fprintf(w, "Cake Jobs Report\n")
-	fmt.Fprintf(w, "Keyword: %s\n", keyword)
-	fmt.Fprintf(w, "Found %d jobs (page %d/%d); showing %d\n\n", search.TotalEntries.Value, search.CurrentPage.Value, search.TotalPages.Value, len(search.Data))
-
+	fmt.Fprintf(w, "Cake Jobs Report\nKeyword: %s\nFound %d jobs (page %d/%d); showing %d\n\n",
+		keyword, search.TotalEntries.Value, search.CurrentPage.Value, search.TotalPages.Value, len(search.Data))
 	for i, job := range search.Data {
 		fmt.Fprintf(w, "%d. [%s] %s\n", i+1, job.Path, job.Title.Value)
-		if detail := details[job.Path]; detail != nil {
-			writeDetail(w, detail)
+		if d := details[job.Path]; d != nil {
+			fmt.Fprintf(w, "URL: https://www.cake.me/companies/%s/jobs/%s\n", d.PagePath.Value, d.Path.Value)
+			if desc := cli.HTMLToText(d.Description.Value); desc != "" {
+				fmt.Fprintf(w, "Description:\n%s\n", desc)
+			}
+			if reqs := cli.HTMLToText(d.Requirements.Value); reqs != "" {
+				fmt.Fprintf(w, "Requirements: %s\n", reqs)
+			}
 		}
 		fmt.Fprintln(w)
-	}
-}
-
-func writeDetail(w io.Writer, detail *cake.JobDetail) {
-	fmt.Fprintf(w, "URL: https://www.cake.me/companies/%s/jobs/%s\n", detail.PagePath.Value, detail.Path.Value)
-	description, err := html2text.FromString(detail.Description.Value, html2text.Options{})
-	if err != nil {
-		description = detail.Description.Value
-	}
-	if description != "" {
-		fmt.Fprintf(w, "Description:\n%s\n", description)
-	}
-	requirements, err := html2text.FromString(detail.Requirements.Value, html2text.Options{})
-	if err != nil {
-		requirements = detail.Requirements.Value
-	}
-	if requirements != "" {
-		fmt.Fprintf(w, "Requirements: %s\n", requirements)
 	}
 }

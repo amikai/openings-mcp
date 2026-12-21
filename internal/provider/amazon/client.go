@@ -1,18 +1,20 @@
+// Package amazon accesses Amazon's public careers search API.
+//
+// Amazon Jobs exposes one undocumented JSON endpoint, /en/search.json. Search
+// hits already include full descriptions and qualifications. JobDetail
+// performs an exact lookup through that endpoint because the site has no
+// separate JSON detail operation.
 package amazon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
-const (
-	defaultResultLimit = 10
-	maxResultLimit     = 100
-)
-
-// ErrJobNotFound reports an Amazon posting ID that has no exact live match.
 var ErrJobNotFound = errors.New("amazon: job not found")
 
 // SearchRequest contains the supported Amazon Jobs search filters. Slice
@@ -29,7 +31,6 @@ type SearchRequest struct {
 	Limit              int
 }
 
-// SearchResult contains one page and the total number of matching jobs.
 type SearchResult struct {
 	Total int
 	Jobs  []Job
@@ -41,29 +42,20 @@ func (c *Client) Search(ctx context.Context, req SearchRequest) (*SearchResult, 
 	if req.Offset < 0 {
 		return nil, fmt.Errorf("offset must be at least 0, got %d", req.Offset)
 	}
-
-	limit := req.Limit
-	if limit == 0 {
-		limit = defaultResultLimit
+	limit := cmp.Or(req.Limit, 10)
+	if limit < 1 || limit > 100 {
+		return nil, fmt.Errorf("limit must be between 1 and 100, got %d", limit)
 	}
-	if limit < 1 || limit > maxResultLimit {
-		return nil, fmt.Errorf("limit must be between 1 and %d, got %d", maxResultLimit, limit)
-	}
-
-	sort := req.Sort
-	if sort == "" {
-		sort = SearchJobsSortRelevant
-	}
+	sort := cmp.Or(req.Sort, SearchJobsSortRelevant)
 	if err := sort.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid sort %q: %w", sort, err)
 	}
-
 	params := SearchJobsParams{
-		NormalizedCountryCode: append([]string{}, req.Countries...),
-		NormalizedCityName:    append([]string{}, req.Cities...),
-		Category:              append([]string{}, req.JobCategories...),
-		BusinessCategory:      append([]string{}, req.BusinessCategories...),
-		ScheduleTypeID:        append([]string{}, req.ScheduleTypes...),
+		NormalizedCountryCode: slices.Clone(req.Countries),
+		NormalizedCityName:    slices.Clone(req.Cities),
+		Category:              slices.Clone(req.JobCategories),
+		BusinessCategory:      slices.Clone(req.BusinessCategories),
+		ScheduleTypeID:        slices.Clone(req.ScheduleTypes),
 		Sort:                  NewOptSearchJobsSort(sort),
 		Offset:                NewOptInt(req.Offset),
 		ResultLimit:           NewOptInt(limit),
@@ -71,58 +63,42 @@ func (c *Client) Search(ctx context.Context, req SearchRequest) (*SearchResult, 
 	if req.Query != "" {
 		params.BaseQuery = NewOptString(req.Query)
 	}
-
-	response, err := c.SearchJobs(ctx, params)
+	rsp, err := c.SearchJobs(ctx, params)
 	if err != nil {
 		return nil, fmt.Errorf("search jobs: %w", err)
 	}
-	if upstreamError, ok := response.Error.Get(); ok && upstreamError != "" {
-		return nil, fmt.Errorf("search jobs: upstream rejected request: %s", strings.ToLower(upstreamError))
+	if upErr, ok := rsp.Error.Get(); ok && upErr != "" {
+		return nil, fmt.Errorf("search jobs: upstream rejected request: %s", strings.ToLower(upErr))
 	}
-
-	jobs, ok := response.Jobs.Get()
+	jobs, ok := rsp.Jobs.Get()
 	if !ok {
 		return nil, errors.New("search jobs: response omitted jobs")
 	}
 	if jobs == nil {
 		jobs = []Job{}
 	}
-	return &SearchResult{Total: response.Hits, Jobs: jobs}, nil
+	return &SearchResult{Total: rsp.Hits, Jobs: jobs}, nil
 }
 
 // JobDetail returns the exact live posting whose public numeric ID matches
 // jobID. Amazon exposes no separate JSON detail operation, so this uses the
 // search endpoint and verifies the returned ID before accepting the result.
 func (c *Client) JobDetail(ctx context.Context, jobID string) (*Job, error) {
-	if !isNumericID(jobID) {
+	if jobID == "" || strings.ContainsFunc(jobID, func(r rune) bool { return r < '0' || r > '9' }) {
 		return nil, fmt.Errorf("invalid job id %q: expected digits only", jobID)
 	}
-
-	result, err := c.Search(ctx, SearchRequest{Query: jobID})
+	res, err := c.Search(ctx, SearchRequest{Query: jobID})
 	if err != nil {
 		return nil, fmt.Errorf("job detail %q: %w", jobID, err)
 	}
-	for i := range result.Jobs {
-		if result.Jobs[i].IDIcims == jobID {
-			return &result.Jobs[i], nil
+	for i := range res.Jobs {
+		if res.Jobs[i].IDIcims == jobID {
+			return &res.Jobs[i], nil
 		}
 	}
 	return nil, fmt.Errorf("%w: %q", ErrJobNotFound, jobID)
 }
 
-func isNumericID(value string) bool {
-	if value == "" {
-		return false
-	}
-	for _, r := range value {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	return true
-}
-
-// JobURL converts a job_path from the API into its public posting URL.
 func JobURL(jobPath string) string {
 	if !strings.HasPrefix(jobPath, "/") {
 		return ""

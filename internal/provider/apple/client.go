@@ -1,6 +1,8 @@
+// Package apple provides a session-aware client for the public Apple Jobs API.
 package apple
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -11,29 +13,61 @@ import (
 	"sync"
 )
 
-const (
-	defaultLocale    = SearchJobsRequestLocaleEnUs
-	longDateFormat   = DateFormatLongDateMMMMDYYYY
-	mediumDateFormat = DateFormatMediumDateMMMDYYYY
-)
-
-// ErrJobNotFound marks an Apple position ID that has no active public posting.
 var ErrJobNotFound = errors.New("apple: job not found")
 
-// Sort is an Apple search-result ordering.
 type Sort = SearchJobsRequestSort
 
 const (
-	// SortRelevance ranks results against the keyword query.
-	SortRelevance Sort = SearchJobsRequestSortRelevance
-	// SortNewest orders results by posting date, newest first.
-	SortNewest Sort = SearchJobsRequestSortNewest
-	// SortTeamAsc and the orderings below sort by team or location name.
+	SortRelevance    Sort = SearchJobsRequestSortRelevance
+	SortNewest       Sort = SearchJobsRequestSortNewest
 	SortTeamAsc      Sort = SearchJobsRequestSortTeamAsc
 	SortTeamDesc     Sort = SearchJobsRequestSortTeamDesc
 	SortLocationAsc  Sort = SearchJobsRequestSortLocationAsc
 	SortLocationDesc Sort = SearchJobsRequestSortLocationDesc
 )
+
+type Product struct {
+	Code string `json:"code"`
+	Name string `json:"name"`
+}
+
+// Products is the products-and-services filter taxonomy. Unlike teams it
+// cannot be listed anonymously (the refData products endpoint requires a
+// signed-in user), so this is a snapshot of the list embedded in the
+// server-rendered search page, captured 2026-07-19.
+var Products = []Product{
+	{"IAD", "Apple Ads"},
+	{"AIRPD", "AirPods"},
+	{"APPAS", "Apple accessories"},
+	{"APPAC", "AppleCare"},
+	{"APPMU", "Apple Music"},
+	{"APPAY", "Apple Pay"},
+	{"APRTS", "Apple Retail Store"},
+	{"APPTV", "Apple TV"},
+	{"AWB", "Apple Online Store"},
+	{"AVPRO", "Apple Vision Pro"},
+	{"APPWT", "Apple Watch"},
+	{"APPST", "App Store"},
+	{"BTSAA", "Beats Audio Accessories"},
+	{"CONPRO", "Consumer and Pro Apps"},
+	{"FM", "Claris"},
+	{"HMPD", "HomePod"},
+	{"ICLD", "iCloud"},
+	{"IOS", "iOS"},
+	{"IPAD", "iPad"},
+	{"IPHN", "iPhone"},
+	{"IPOD", "iPod"},
+	{"ITUNS", "iTunes"},
+	{"MAC", "Mac"},
+	{"MACOS", "macOS"},
+	{"MAPS", "Maps"},
+	{"NEWS", "News"},
+	{"SIRI", "Siri"},
+	{"TVOS", "tvOS"},
+	{"VISOS", "visionOS"},
+	{"WTOS", "watchOS"},
+	{"OTH", "Other"},
+}
 
 // TeamFilter selects one Apple team and sub-team pair by bare code, such as
 // {SFTWR, AF} for "Software and Services: Apps and Frameworks". Codes are
@@ -43,13 +77,11 @@ type TeamFilter struct {
 	SubTeamCode string
 }
 
-// ParseTeamFilter splits a TEAM/SUBTEAM code pair such as HRDWR/CAM.
 func ParseTeamFilter(value string) (TeamFilter, error) {
-	teamCode, subTeamCode, ok := strings.Cut(value, "/")
-	if !ok {
-		return TeamFilter{}, fmt.Errorf("team filter must be TEAM/SUBTEAM codes such as HRDWR/CAM, got %q", value)
+	if team, sub, ok := strings.Cut(value, "/"); ok {
+		return TeamFilter{TeamCode: team, SubTeamCode: sub}, nil
 	}
-	return TeamFilter{TeamCode: teamCode, SubTeamCode: subTeamCode}, nil
+	return TeamFilter{}, fmt.Errorf("team filter must be TEAM/SUBTEAM codes such as HRDWR/CAM, got %q", value)
 }
 
 // SearchRequest contains the stable, caller-facing Apple search parameters.
@@ -65,8 +97,6 @@ type SearchRequest struct {
 	Keyword     string
 	CountryCode string
 	Locations   []string
-	Sort        Sort
-
 	// Keywords are extra keyword filter chips, applied separately from the
 	// ranked Keyword query.
 	Keywords []string
@@ -77,8 +107,8 @@ type SearchRequest struct {
 	// Languages are case-sensitive language codes such as en_US or zh_HK,
 	// listed by the public /api/v1/refData/languagesByInput endpoint.
 	Languages []string
-
-	Page int
+	Sort      Sort
+	Page      int
 	// HomeOffice keeps only remote-eligible postings when true.
 	HomeOffice bool
 }
@@ -98,18 +128,12 @@ type JobsClient struct {
 // client is cloned before a private cookie jar is attached, so other providers
 // can safely share its transport and timeout without sharing Apple session state.
 func NewJobsClient(baseURL string, httpClient *http.Client) (*JobsClient, error) {
-	if httpClient == nil {
-		httpClient = &http.Client{}
+	var sc http.Client
+	if httpClient != nil {
+		sc = *httpClient
 	}
-
-	sessionHTTPClient := *httpClient
-	jar, err := cookiejar.New(nil)
-	if err != nil {
-		return nil, fmt.Errorf("create apple cookie jar: %w", err)
-	}
-	sessionHTTPClient.Jar = jar
-
-	generated, err := NewClient(baseURL, WithClient(&sessionHTTPClient))
+	sc.Jar, _ = cookiejar.New(nil)
+	generated, err := NewClient(baseURL, WithClient(&sc))
 	if err != nil {
 		return nil, fmt.Errorf("create apple api client: %w", err)
 	}
@@ -124,7 +148,6 @@ func (c *JobsClient) SearchJobs(ctx context.Context, request SearchRequest) (*Se
 	if err != nil {
 		return nil, err
 	}
-
 	c.searchMu.Lock()
 	defer c.searchMu.Unlock()
 
@@ -136,265 +159,150 @@ func (c *JobsClient) SearchJobs(ctx context.Context, request SearchRequest) (*Se
 	if !ok || token == "" {
 		return nil, errors.New("initialize apple search session: missing csrf token")
 	}
-
-	response, err := c.api.PostSearchJobs(ctx, apiRequest, PostSearchJobsParams{
-		XAppleCsrfToken: token,
-	})
+	rsp, err := c.api.PostSearchJobs(ctx, apiRequest, PostSearchJobsParams{XAppleCsrfToken: token})
 	if err != nil {
 		return nil, fmt.Errorf("search apple jobs: %w", err)
 	}
-
-	switch response := response.(type) {
+	switch r := rsp.(type) {
 	case *SearchResponse:
-		return response, nil
+		return r, nil
 	case *ErrorResponse:
-		return nil, fmt.Errorf("search apple jobs: upstream rejected session: %s", response.Error)
+		return nil, fmt.Errorf("search apple jobs: upstream rejected session: %s", r.Error)
 	default:
-		return nil, fmt.Errorf("search apple jobs: unexpected response type %T", response)
+		return nil, fmt.Errorf("search apple jobs: unexpected response type %T", rsp)
 	}
 }
 
 // ListTeams returns Apple's team and sub-team filter taxonomy. The endpoint
 // is anonymous reference data and needs no search session.
 func (c *JobsClient) ListTeams(ctx context.Context) (*TeamsResponse, error) {
-	response, err := c.api.ListTeams(ctx)
+	rsp, err := c.api.ListTeams(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list apple teams: %w", err)
 	}
-	return response, nil
+	return rsp, nil
 }
 
-// JobDetail returns the complete public posting for a numeric Apple position
-// ID returned by SearchJobs.
 func (c *JobsClient) JobDetail(ctx context.Context, jobID string) (*JobDetailResponse, error) {
-	if !isASCIIInteger(jobID) {
+	if jobID == "" || strings.ContainsFunc(jobID, func(r rune) bool { return r < '0' || r > '9' }) {
 		return nil, fmt.Errorf("job id must contain only digits, got %q", jobID)
 	}
-
-	response, err := c.api.GetJobDetail(ctx, GetJobDetailParams{
-		JobId:  jobID,
-		Locale: GetJobDetailLocaleEnUs,
-	})
+	rsp, err := c.api.GetJobDetail(ctx, GetJobDetailParams{JobId: jobID, Locale: GetJobDetailLocaleEnUs})
 	if err != nil {
 		return nil, fmt.Errorf("get apple job detail: %w", err)
 	}
-
-	switch response := response.(type) {
+	switch r := rsp.(type) {
 	case *JobDetailResponse:
-		return response, nil
+		return r, nil
 	case *ErrorResponse:
 		return nil, fmt.Errorf("%w: %s", ErrJobNotFound, jobID)
 	default:
-		return nil, fmt.Errorf("get apple job detail: unexpected response type %T", response)
+		return nil, fmt.Errorf("get apple job detail: unexpected response type %T", rsp)
 	}
 }
 
-// JobURL returns the public Apple Jobs page for a search or detail result.
 func JobURL(positionID, titleSlug string) string {
-	return fmt.Sprintf(
-		"https://jobs.apple.com/en-us/details/%s/%s",
-		url.PathEscape(positionID),
-		url.PathEscape(titleSlug),
-	)
+	return fmt.Sprintf("https://jobs.apple.com/en-us/details/%s/%s", url.PathEscape(positionID), url.PathEscape(titleSlug))
 }
 
-func searchAPIRequest(request SearchRequest) (*SearchJobsRequest, error) {
-	keyword := strings.TrimSpace(request.Keyword)
-	if keyword == "" {
+func searchAPIRequest(req SearchRequest) (*SearchJobsRequest, error) {
+	kw := strings.TrimSpace(req.Keyword)
+	if kw == "" {
 		return nil, errors.New("keyword is required")
 	}
-
-	locationIDs, err := locationFilterIDs(request)
-	if err != nil {
-		return nil, err
+	var f SearchFilters
+	if cc := strings.ToUpper(strings.TrimSpace(req.CountryCode)); cc != "" {
+		if len(cc) != 3 || strings.ContainsFunc(cc, func(r rune) bool { return r < 'A' || r > 'Z' }) {
+			return nil, fmt.Errorf("country code must be three ascii letters, got %q", cc)
+		}
+		f.Locations = append(f.Locations, "postLocation-"+cc)
 	}
-
-	page := request.Page
-	if page == 0 {
-		page = 1
+	for _, loc := range req.Locations {
+		code, err := validateCode("location", loc, false, "ascii letters and digits", isAlnum)
+		if err != nil {
+			return nil, err
+		}
+		f.Locations = append(f.Locations, "postLocation-"+code)
 	}
+	if len(f.Locations) == 0 {
+		return nil, errors.New("at least one of country code or locations is required")
+	}
+	page := cmp.Or(req.Page, 1)
 	if page < 1 {
 		return nil, fmt.Errorf("page must be >= 1, got %d", page)
 	}
-
-	sort := request.Sort
-	if sort == "" {
-		sort = SortRelevance
+	sort := cmp.Or(req.Sort, SortRelevance)
+	if err := sort.Validate(); err != nil {
+		return nil, fmt.Errorf("invalid sort %q: %w", sort, err)
 	}
-	if validateErr := sort.Validate(); validateErr != nil {
-		return nil, fmt.Errorf("invalid sort %q: %w", sort, validateErr)
+	if req.HomeOffice {
+		f.HomeOffice = NewOptBool(true)
 	}
-
-	filters, err := searchFilters(request, locationIDs)
-	if err != nil {
-		return nil, err
+	for _, chip := range req.Keywords {
+		if chip = strings.TrimSpace(chip); chip == "" {
+			return nil, errors.New("keyword filters must not be blank")
+		}
+		f.Keywords = append(f.Keywords, chip)
 	}
-
+	for _, t := range req.Teams {
+		tc, err := validateCode("team", t.TeamCode, true, "ascii letters and digits", isAlnum)
+		if err != nil {
+			return nil, err
+		}
+		sc, err := validateCode("sub-team", t.SubTeamCode, true, "ascii letters and digits", isAlnum)
+		if err != nil {
+			return nil, err
+		}
+		f.Teams = append(f.Teams, SearchTeamFilter{Team: "teamsAndSubTeams-" + tc, SubTeam: "subTeam-" + sc})
+	}
+	for _, p := range req.Products {
+		pc, err := validateCode("product", p, true, "ascii letters and digits", isAlnum)
+		if err != nil {
+			return nil, err
+		}
+		f.Products = append(f.Products, "productsAndServices-"+pc)
+	}
+	for _, l := range req.Languages {
+		lc, err := validateCode("language", l, false, "ascii letters and underscores", func(r rune) bool {
+			return isLetter(r) || r == '_'
+		})
+		if err != nil {
+			return nil, err
+		}
+		f.Languages = append(f.Languages, "language-"+lc)
+	}
 	return &SearchJobsRequest{
-		Query:   keyword,
-		Filters: filters,
+		Query:   kw,
+		Filters: f,
 		Page:    page,
-		Locale:  defaultLocale,
+		Locale:  SearchJobsRequestLocaleEnUs,
 		Sort:    sort,
-		Format: DateFormat{
-			LongDate:   longDateFormat,
-			MediumDate: mediumDateFormat,
-		},
+		Format:  DateFormat{LongDate: DateFormatLongDateMMMMDYYYY, MediumDate: DateFormatMediumDateMMMDYYYY},
 	}, nil
 }
 
-// locationFilterIDs resolves CountryCode and Locations into one OR'd list of
-// Apple location IDs; at least one of the two fields must be set.
-func locationFilterIDs(request SearchRequest) ([]string, error) {
-	var ids []string
-	if strings.TrimSpace(request.CountryCode) != "" {
-		locationID, err := countryLocationID(request.CountryCode)
-		if err != nil {
-			return nil, err
-		}
-		ids = append(ids, locationID)
+// validateCode validates a bare Apple filter code and returns it trimmed. When
+// upper is set it also returns the canonical uppercase form: team, sub-team,
+// and product codes are uppercase-only, so coercing case is safe and forgiving
+// of caller input.
+//
+// Location and language codes are case-sensitive and must keep their case.
+// postLocation-state953 and postLocation-STATE953 are different filters, and
+// only the correctly cased one returns matches.
+func validateCode(kind, raw string, upper bool, desc string, okRune func(rune) bool) (string, error) {
+	code := strings.TrimSpace(raw)
+	if upper {
+		code = strings.ToUpper(code)
 	}
-	for _, location := range request.Locations {
-		code, err := locationFilterCode(location)
-		if err != nil {
-			return nil, err
-		}
-		ids = append(ids, "postLocation-"+code)
-	}
-	if len(ids) == 0 {
-		return nil, errors.New("at least one of country code or locations is required")
-	}
-	return ids, nil
-}
-
-func searchFilters(request SearchRequest, locationIDs []string) (SearchFilters, error) {
-	filters := SearchFilters{
-		Locations: locationIDs,
-	}
-	if request.HomeOffice {
-		filters.HomeOffice = NewOptBool(true)
-	}
-	for _, chip := range request.Keywords {
-		chip = strings.TrimSpace(chip)
-		if chip == "" {
-			return SearchFilters{}, errors.New("keyword filters must not be blank")
-		}
-		filters.Keywords = append(filters.Keywords, chip)
-	}
-	teams, err := teamSearchFilters(request.Teams)
-	if err != nil {
-		return SearchFilters{}, err
-	}
-	filters.Teams = teams
-	for _, product := range request.Products {
-		productCode, err := filterCode("product", product)
-		if err != nil {
-			return SearchFilters{}, err
-		}
-		filters.Products = append(filters.Products, "productsAndServices-"+productCode)
-	}
-	for _, language := range request.Languages {
-		languageCode, err := languageFilterCode(language)
-		if err != nil {
-			return SearchFilters{}, err
-		}
-		filters.Languages = append(filters.Languages, "language-"+languageCode)
-	}
-	return filters, nil
-}
-
-func teamSearchFilters(teams []TeamFilter) ([]SearchTeamFilter, error) {
-	if len(teams) == 0 {
-		return nil, nil
-	}
-	filters := make([]SearchTeamFilter, 0, len(teams))
-	for _, team := range teams {
-		teamCode, err := filterCode("team", team.TeamCode)
-		if err != nil {
-			return nil, err
-		}
-		subTeamCode, err := filterCode("sub-team", team.SubTeamCode)
-		if err != nil {
-			return nil, err
-		}
-		filters = append(filters, SearchTeamFilter{
-			Team:    "teamsAndSubTeams-" + teamCode,
-			SubTeam: "subTeam-" + subTeamCode,
-		})
-	}
-	return filters, nil
-}
-
-// filterCode validates a bare Apple filter code such as SFTWR or IPHN and
-// returns its canonical uppercase form. Team, sub-team, and product codes
-// are uppercase-only, so coercing case here is safe and forgiving of
-// caller input.
-func filterCode(kind, code string) (string, error) {
-	code = strings.ToUpper(strings.TrimSpace(code))
 	if code == "" {
 		return "", fmt.Errorf("%s code must not be blank", kind)
 	}
-	for _, char := range code {
-		if (char < 'A' || char > 'Z') && (char < '0' || char > '9') {
-			return "", fmt.Errorf("%s code must contain only ascii letters and digits, got %q", kind, code)
-		}
+	if strings.ContainsFunc(code, func(r rune) bool { return !okRune(r) }) {
+		return "", fmt.Errorf("%s code must contain only %s, got %q", kind, desc, code)
 	}
 	return code, nil
 }
 
-// locationFilterCode validates a bare Apple location code such as TPEI or
-// state953 and preserves its case. Unlike team, sub-team, and product
-// codes, location codes are case-sensitive: postLocation-state953 and
-// postLocation-STATE953 are different filters, and only the correctly
-// cased one returns matches.
-func locationFilterCode(code string) (string, error) {
-	code = strings.TrimSpace(code)
-	if code == "" {
-		return "", errors.New("location code must not be blank")
-	}
-	for _, char := range code {
-		if (char < 'A' || char > 'Z') && (char < 'a' || char > 'z') && (char < '0' || char > '9') {
-			return "", fmt.Errorf("location code must contain only ascii letters and digits, got %q", code)
-		}
-	}
-	return code, nil
-}
+func isLetter(r rune) bool { return (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') }
 
-// languageFilterCode validates a case-sensitive language code such as en_US.
-func languageFilterCode(code string) (string, error) {
-	code = strings.TrimSpace(code)
-	if code == "" {
-		return "", errors.New("language code must not be blank")
-	}
-	for _, char := range code {
-		if (char < 'A' || char > 'Z') && (char < 'a' || char > 'z') && char != '_' {
-			return "", fmt.Errorf("language code must contain only ascii letters and underscores, got %q", code)
-		}
-	}
-	return code, nil
-}
-
-func countryLocationID(countryCode string) (string, error) {
-	countryCode = strings.ToUpper(strings.TrimSpace(countryCode))
-	if len(countryCode) != 3 {
-		return "", fmt.Errorf("country code must be three ascii letters, got %q", countryCode)
-	}
-	for _, char := range countryCode {
-		if char < 'A' || char > 'Z' {
-			return "", fmt.Errorf("country code must be three ascii letters, got %q", countryCode)
-		}
-	}
-	return "postLocation-" + countryCode, nil
-}
-
-func isASCIIInteger(value string) bool {
-	if value == "" {
-		return false
-	}
-	for _, char := range value {
-		if char < '0' || char > '9' {
-			return false
-		}
-	}
-	return true
-}
+func isAlnum(r rune) bool { return isLetter(r) || (r >= '0' && r <= '9') }

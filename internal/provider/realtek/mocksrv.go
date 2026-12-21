@@ -4,6 +4,8 @@ import (
 	_ "embed"
 	"net/http"
 	"net/http/httptest"
+
+	"github.com/amikai/openings-mcp/internal/provider/mockhttp"
 )
 
 //go:embed testdata/jobs_rsp.json
@@ -29,40 +31,23 @@ var mockJobDetailNotFoundRsp []byte
 // All fixtures were captured from the live site (see testdata/*.hurl).
 // The caller owns the server and must Close it.
 func NewMockServer() *httptest.Server {
-	mux := http.NewServeMux()
-
-	mux.HandleFunc("/Job/GetAllJobList", serveMockJSON(mockJobsRsp))
-
-	mux.HandleFunc("/Job/GetFilterList", func(w http.ResponseWriter, r *http.Request) {
-		if err := r.ParseForm(); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		if r.PostFormValue("keyword") == "verification" {
-			serveMockJSON(mockJobsFilteredRsp)(w, r)
-			return
-		}
-		serveMockJSON(mockJobsRsp)(w, r)
+	return mockhttp.Server(map[string]http.HandlerFunc{
+		"/Job/GetAllJobList": mockhttp.JSON(mockJobsRsp),
+		"/Job/GetFilterList": func(w http.ResponseWriter, r *http.Request) {
+			if r.ParseForm() != nil {
+				http.Error(w, "bad form", http.StatusBadRequest)
+				return
+			}
+			rsp := mockJobsRsp
+			if r.PostFormValue("keyword") == "verification" {
+				rsp = mockJobsFilteredRsp
+			}
+			mockhttp.WriteJSON(w, http.StatusOK, rsp)
+		},
+		"/Job/GetAllTypeList":     mockhttp.JSON(mockTypesRsp),
+		"/Job/GetAllLocationList": mockhttp.JSON(mockLocationsRsp),
+		"/Job/GetVacancyDetail": mockhttp.QuerySwitch("JobOppId", map[string]http.HandlerFunc{
+			"18": mockhttp.JSON(mockJobDetailRsp),
+		}, mockhttp.JSON(mockJobDetailNotFoundRsp)),
 	})
-
-	mux.HandleFunc("/Job/GetAllTypeList", serveMockJSON(mockTypesRsp))
-
-	mux.HandleFunc("/Job/GetAllLocationList", serveMockJSON(mockLocationsRsp))
-
-	mux.HandleFunc("/Job/GetVacancyDetail", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("JobOppId") == "18" {
-			serveMockJSON(mockJobDetailRsp)(w, r)
-			return
-		}
-		serveMockJSON(mockJobDetailNotFoundRsp)(w, r)
-	})
-
-	return httptest.NewServer(mux)
-}
-
-func serveMockJSON(data []byte) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.Write(data)
-	}
 }

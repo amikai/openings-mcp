@@ -65,9 +65,7 @@ func NewDumpCache(cfg DumpCacheConfig) *DumpCache {
 }
 
 // dumpCacheKey is "{provider}:{slug}". Provider names are fixed adapter ids.
-func dumpCacheKey(provider, slug string) string {
-	return provider + ":" + slug
-}
+func dumpCacheKey(provider, slug string) string { return provider + ":" + slug }
 
 // getOrLoadDump returns a cached board dump or loads and stores one.
 // A nil receiver calls load(ctx) with no caching.
@@ -79,18 +77,16 @@ func dumpCacheKey(provider, slug string) string {
 func (c *DumpCache) getOrLoadDump(
 	ctx context.Context,
 	provider, slug string,
-	load func(context.Context) (jobs []dumpJob, side any, err error),
-) (jobs []dumpJob, side any, err error) {
+	load func(context.Context) ([]dumpJob, any, error),
+) ([]dumpJob, any, error) {
 	if c == nil {
 		return load(ctx)
 	}
 	key := dumpCacheKey(provider, slug)
-
 	if e, ok := c.cache.GetIfPresent(key); ok && e != nil {
 		return e.jobs, e.side, nil
 	}
-
-	jobs, side, err = load(ctx)
+	jobs, side, err := load(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -104,18 +100,12 @@ func (c *DumpCache) getOrLoadDump(
 func cloneDumpJobs(in []dumpJob) []dumpJob {
 	out := slices.Clone(in)
 	for i := range out {
-		out[i].fields = cloneFields(out[i].fields)
-	}
-	return out
-}
-
-func cloneFields(m map[string][]string) map[string][]string {
-	if m == nil {
-		return nil
-	}
-	out := maps.Clone(m)
-	for k, v := range out {
-		out[k] = slices.Clone(v)
+		if out[i].fields != nil {
+			out[i].fields = maps.Clone(out[i].fields)
+			for k, v := range out[i].fields {
+				out[i].fields[k] = slices.Clone(v)
+			}
+		}
 	}
 	return out
 }

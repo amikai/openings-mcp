@@ -1,7 +1,6 @@
 package openingsmcp
 
 import (
-	"context"
 	"errors"
 	"fmt"
 
@@ -9,71 +8,15 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// tsmcSearchInputRawSchema is hand-written JSON kept aligned with
+// tsmcSearchInputSchema is hand-written JSON kept aligned with
 // openapi.yaml's SearchJobs parameters: label enums instead of the site's
 // numeric form-field IDs, which the converter maps back via the provider's
 // lookup tables.
-var tsmcSearchInputRawSchema = []byte(`{
-	"type": "object",
-	"properties": {
-		"keyword": {
-			"type": "string",
-			"description": "Free-text keyword search across job titles.",
-			"minLength": 1
-		},
-		"location": {
-			"type": "string",
-			"description": "Location filter.",
-			"enum": [
-				"Taiwan", "Canada", "China", "Germany-Dresden", "Germany-Munich",
-				"Japan-Yokohama", "Japan-Osaka", "Japan-Tsukuba", "Japan-Kumamoto",
-				"Korea", "Netherlands", "USA-Arizona", "USA-California",
-				"USA-Massachusetts", "USA-Texas", "USA-Washington", "USA-Washington, D.C."
-			]
-		},
-		"category": {
-			"type": "string",
-			"description": "Job category filter.",
-			"enum": [
-				"R&D", "Specialty Technology", "IC Design Technology", "Manufacturing (fabs)",
-				"Facility & Industrial Safety / Environmental Protection", "Product Development",
-				"R&D Advanced Packaging Technology Development", "Testing Development and Technology",
-				"Quality and Reliability", "Information Technology", "Internal Audit",
-				"Business Development", "Customer Service", "Corporate Planning",
-				"Finance / Accounting / Risk Management", "Human Resources", "Legal",
-				"Materials Management", "Corporate Sustainability (ESG)", "Administration",
-				"Accessibility Inclusion"
-			]
-		},
-		"job_type": {
-			"type": "string",
-			"description": "Job level filter.",
-			"enum": [
-				"Technician", "Associate Engineer / Admin", "Engineer / Admin",
-				"Manager / Executive", "Others"
-			]
-		},
-		"employment_type": {
-			"type": "string",
-			"description": "Employment type filter.",
-			"enum": ["Regular", "Temporary", "Intern", "Apprenticeship"]
-		},
-		"page": {
-			"type": "integer",
-			"description": "1-based page number; 10 results per page.",
-			"minimum": 1,
-			"default": 1
-		}
-	},
-	"required": ["keyword", "location"],
-	"additionalProperties": false
-}`)
-
-var tsmcSearchInputSchema = mustSchema(tsmcSearchInputRawSchema)
+var tsmcSearchInputSchema = mustSchema([]byte(`{"type":"object","properties":{"keyword":{"type":"string","description":"Free-text keyword search across job titles.","minLength":1},"location":{"type":"string","description":"Location filter.","enum":["Taiwan","Canada","China","Germany-Dresden","Germany-Munich","Japan-Yokohama","Japan-Osaka","Japan-Tsukuba","Japan-Kumamoto","Korea","Netherlands","USA-Arizona","USA-California","USA-Massachusetts","USA-Texas","USA-Washington","USA-Washington, D.C."]},"category":{"type":"string","description":"Job category filter.","enum":["R&D","Specialty Technology","IC Design Technology","Manufacturing (fabs)","Facility & Industrial Safety / Environmental Protection","Product Development","R&D Advanced Packaging Technology Development","Testing Development and Technology","Quality and Reliability","Information Technology","Internal Audit","Business Development","Customer Service","Corporate Planning","Finance / Accounting / Risk Management","Human Resources","Legal","Materials Management","Corporate Sustainability (ESG)","Administration","Accessibility Inclusion"]},"job_type":{"type":"string","description":"Job level filter.","enum":["Technician","Associate Engineer / Admin","Engineer / Admin","Manager / Executive","Others"]},"employment_type":{"type":"string","description":"Employment type filter.","enum":["Regular","Temporary","Intern","Apprenticeship"]},"page":{"type":"integer","description":"1-based page number; 10 results per page.","minimum":1,"default":1}},"required":["keyword","location"],"additionalProperties":false}`))
 
 type tsmcSearchInput struct {
-	Keyword        string `json:"keyword"`  // required
-	Location       string `json:"location"` // required
+	Keyword        string `json:"keyword"`
+	Location       string `json:"location"`
 	Category       string `json:"category,omitempty"`
 	JobType        string `json:"job_type,omitempty"`
 	EmploymentType string `json:"employment_type,omitempty"`
@@ -114,68 +57,49 @@ type tsmcDetailOutput struct {
 }
 
 func tsmcMCPToHTTPRequest(in *tsmcSearchInput) (*tsmc.JobsRequest, error) {
-	var req tsmc.JobsRequest
 	// The schema already marks keyword and location required; this guards
 	// direct callers and clients that skip schema validation.
 	if in.Keyword == "" {
 		return nil, errors.New("keyword is required")
 	}
-	req.Keyword = in.Keyword
-
 	if in.Location == "" {
 		return nil, errors.New("location is required")
 	}
-	loc, ok := tsmc.LocationIDs[in.Location]
-	if !ok {
-		return nil, fmt.Errorf("invalid location %q", in.Location)
+	req := &tsmc.JobsRequest{Keyword: in.Keyword, Page: in.Page}
+	set := func(dst *[]string) func(string) { return func(id string) { *dst = []string{id} } }
+	if err := firstErr(
+		lookupAssign(tsmc.LocationIDs, in.Location, "location", set(&req.Locations)),
+		lookupAssign(tsmc.CategoryIDs, in.Category, "category", set(&req.Categories)),
+		lookupAssign(tsmc.JobTypeIDs, in.JobType, "job_type", set(&req.JobTypes)),
+		lookupAssign(tsmc.EmploymentTypeIDs, in.EmploymentType, "employment_type", set(&req.EmploymentTypes)),
+	); err != nil {
+		return nil, err
 	}
-	req.Locations = []string{loc}
+	return req, nil
+}
 
-	if in.Category != "" {
-		id, ok := tsmc.CategoryIDs[in.Category]
-		if !ok {
-			return nil, fmt.Errorf("invalid category %q", in.Category)
-		}
-		req.Categories = []string{id}
+func tsmcJobURL(slug, id string) string {
+	if slug == "" || id == "" {
+		return ""
 	}
-
-	if in.JobType != "" {
-		id, ok := tsmc.JobTypeIDs[in.JobType]
-		if !ok {
-			return nil, fmt.Errorf("invalid job_type %q", in.JobType)
-		}
-		req.JobTypes = []string{id}
-	}
-
-	if in.EmploymentType != "" {
-		id, ok := tsmc.EmploymentTypeIDs[in.EmploymentType]
-		if !ok {
-			return nil, fmt.Errorf("invalid employment_type %q", in.EmploymentType)
-		}
-		req.EmploymentTypes = []string{id}
-	}
-
-	req.Page = in.Page
-	return &req, nil
+	return fmt.Sprintf("https://careers.tsmc.com/zh_TW/careers/JobDetail/%s/%s", slug, id)
 }
 
 func tsmcHTTPToMCPResponse(resp *tsmc.JobsResponse) *tsmcSearchOutput {
-	out := &tsmcSearchOutput{
+	return &tsmcSearchOutput{
 		Total: resp.Total,
-		Data:  make([]tsmcJobSummary, 0, len(resp.Jobs)),
+		Data: mapSlice(resp.Jobs, func(j tsmc.Job) tsmcJobSummary {
+			return tsmcJobSummary{
+				ID:             j.ID,
+				URL:            tsmcJobURL(j.Slug, j.ID),
+				Title:          j.Title,
+				Location:       j.Location,
+				CareerArea:     j.CareerArea,
+				EmploymentType: j.EmploymentType,
+				Posted:         j.Posted,
+			}
+		}),
 	}
-	for _, j := range resp.Jobs {
-		out.Data = append(out.Data, tsmcJobSummary{
-			ID:             j.ID,
-			URL:            tsmcJobURL(j.Slug, j.ID),
-			Title:          j.Title,
-			Location:       j.Location,
-			CareerArea:     j.CareerArea,
-			EmploymentType: j.EmploymentType,
-			Posted:         j.Posted,
-		})
-	}
-	return out
 }
 
 func tsmcHTTPToMCPDetail(detail *tsmc.JobDetailResponse) *tsmcDetailOutput {
@@ -194,41 +118,12 @@ func tsmcHTTPToMCPDetail(detail *tsmc.JobDetailResponse) *tsmcDetailOutput {
 	}
 }
 
-func tsmcJobURL(slug, id string) string {
-	if slug == "" || id == "" {
-		return ""
-	}
-	return fmt.Sprintf("https://careers.tsmc.com/zh_TW/careers/JobDetail/%s/%s", slug, id)
-}
-
 // RegisterTsmc registers the TSMC search and job-detail tools.
 func RegisterTsmc(s *mcp.Server, c *tsmc.Client) {
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "tsmc_search_jobs",
-		Description: "Search jobs on the TSMC careers site.",
-		Annotations: &mcp.ToolAnnotations{Title: "Search TSMC jobs", ReadOnlyHint: true},
-		InputSchema: tsmcSearchInputSchema,
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in *tsmcSearchInput) (*mcp.CallToolResult, *tsmcSearchOutput, error) {
-		req, err := tsmcMCPToHTTPRequest(in)
-		if err != nil {
-			return errorResult(err), nil, nil
-		}
-		res, err := c.Jobs(ctx, req)
-		if err != nil {
-			return errorResult(err), nil, nil
-		}
-		return nil, tsmcHTTPToMCPResponse(res), nil
-	})
-
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "tsmc_get_job_detail",
-		Description: "Get the full job description and requirements for a TSMC job by job ID.",
-		Annotations: &mcp.ToolAnnotations{Title: "Get TSMC job details", ReadOnlyHint: true},
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in *tsmcDetailInput) (*mcp.CallToolResult, *tsmcDetailOutput, error) {
-		res, err := c.JobDetail(ctx, in.JobID)
-		if err != nil {
-			return errorResult(err), nil, nil
-		}
-		return nil, tsmcHTTPToMCPDetail(res), nil
-	})
+	addMappedReadTool(s, "tsmc_search_jobs", "Search TSMC jobs",
+		"Search jobs on the TSMC careers site.", tsmcSearchInputSchema,
+		tsmcMCPToHTTPRequest, c.Jobs, tsmcHTTPToMCPResponse)
+	addMappedReadTool(s, "tsmc_get_job_detail", "Get TSMC job details",
+		"Get the full job description and requirements for a TSMC job by job ID.", nil,
+		func(in *tsmcDetailInput) (string, error) { return in.JobID, nil }, c.JobDetail, tsmcHTTPToMCPDetail)
 }

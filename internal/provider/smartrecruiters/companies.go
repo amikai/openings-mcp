@@ -3,10 +3,8 @@ package smartrecruiters
 import (
 	_ "embed"
 	"fmt"
-	"slices"
-	"strings"
 
-	"github.com/goccy/go-yaml"
+	"github.com/amikai/openings-mcp/internal/provider/roster"
 )
 
 //go:embed companies.yaml
@@ -29,48 +27,26 @@ type RosterCompany struct {
 	CompanyIdentifier string `yaml:"company_identifier" json:"company_identifier"`
 }
 
-// careersURLTpl formats a SmartRecruiters career site URL (e.g. "https://jobs.smartrecruiters.com/Equinox").
-const careersURLTpl = "https://jobs.smartrecruiters.com/%s"
-
 // CareersURL returns the company's human-facing career site, e.g.
 // https://jobs.smartrecruiters.com/Equinox. API calls instead pass
 // CompanyIdentifier directly as the companyIdentifier parameter.
 func (c RosterCompany) CareersURL() string {
-	return fmt.Sprintf(careersURLTpl, c.CompanyIdentifier)
+	return fmt.Sprintf("https://jobs.smartrecruiters.com/%s", c.CompanyIdentifier)
 }
 
-// Companies holds every confirmed SmartRecruiters company, sorted by
-// company name.
-var Companies = mustLoadCompanies()
-
-// CompaniesByIdentifier looks up a confirmed company by companyIdentifier.
-// Keys are lowercased, so callers must lowercase their input before
-// indexing.
-var CompaniesByIdentifier = buildIdentifierIndex(Companies)
-
-// mustLoadCompanies parses the embedded companies.yaml. A parse failure is
-// a build-time bug in a file this package owns, not a runtime condition to
-// recover from.
-func mustLoadCompanies() []RosterCompany {
-	var cs []RosterCompany
-	if err := yaml.Unmarshal(companiesYAML, &cs); err != nil {
-		panic(fmt.Sprintf("smartrecruiters: parse companies.yaml: %v", err))
-	}
-	slices.SortFunc(cs, func(a, b RosterCompany) int { return strings.Compare(a.Name, b.Name) })
-	return cs
-}
+var (
+	// Companies holds every confirmed SmartRecruiters company, sorted by
+	// company name.
+	Companies = roster.MustLoad("smartrecruiters", companiesYAML, func(c RosterCompany) string { return c.Name })
+	// CompaniesByIdentifier looks up a confirmed company by companyIdentifier.
+	// Keys are lowercased, so callers must lowercase their input before
+	// indexing.
+	CompaniesByIdentifier = buildIdentifierIndex(Companies)
+)
 
 // buildIdentifierIndex keeps the first row on a duplicate companyIdentifier,
 // so a data bug in companies.yaml degrades to "one entry ignored" rather
 // than an unpredictable pick between rows.
 func buildIdentifierIndex(cs []RosterCompany) map[string]RosterCompany {
-	m := make(map[string]RosterCompany, len(cs))
-	for _, c := range cs {
-		slug := strings.ToLower(c.CompanyIdentifier)
-		if _, ok := m[slug]; ok {
-			continue
-		}
-		m[slug] = c
-	}
-	return m
+	return roster.Index(cs, func(c RosterCompany) string { return c.CompanyIdentifier })
 }

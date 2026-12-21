@@ -8,10 +8,12 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/PuerkitoBio/goquery"
+	"github.com/amikai/openings-mcp/internal/provider/httpx"
 )
 
 const (
@@ -91,6 +93,8 @@ const (
 	EmployApprenticeship = "4348108"
 )
 
+var totalRE = regexp.MustCompile(`\d+\s*-\s*\d+\s*of\s*(\d+)`)
+
 type Client struct {
 	httpClient *http.Client
 	baseURL    string
@@ -145,6 +149,15 @@ func NewClient(baseURL string, httpClient *http.Client) *Client {
 	}
 }
 
+func (c *Client) htmlHeaders() map[string]string {
+	return map[string]string{
+		"User-Agent":      httpx.BrowserUA,
+		"Accept":          "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+		"Accept-Language": "en-US,en;q=0.9",
+		"Referer":         c.baseURL + jobsPath,
+	}
+}
+
 func (c *Client) jobsURL(p *JobsRequest) (string, error) {
 	u, err := url.Parse(c.baseURL)
 	if err != nil {
@@ -165,37 +178,29 @@ func (c *Client) jobsURL(p *JobsRequest) (string, error) {
 		u.Path = basePath + p.Keyword
 		u.RawPath = baseRaw + url.PathEscape(p.Keyword)
 	}
-	q := u.Query()
-	q.Set("listFilterMode", "1")
-
 	perPage := p.PerPage
 	if perPage <= 0 {
 		perPage = defaultPerPage
 	}
+	q := u.Query()
+	q.Set("listFilterMode", "1")
 	q.Set("jobRecordsPerPage", strconv.Itoa(perPage))
-
 	if p.Page > 1 {
 		if p.Page-1 > math.MaxInt/perPage {
 			return "", fmt.Errorf("page %d is too large", p.Page)
 		}
 		q.Set("jobOffset", strconv.Itoa((p.Page-1)*perPage))
 	}
-	for _, v := range p.Locations {
-		q.Add(ParamLocation, v)
+	for k, vs := range map[string][]string{
+		ParamLocation:       p.Locations,
+		ParamCategory:       p.Categories,
+		ParamJobType:        p.JobTypes,
+		ParamEmploymentType: p.EmploymentTypes,
+	} {
+		for _, v := range vs {
+			q.Add(k, v)
+		}
 	}
-
-	for _, v := range p.Categories {
-		q.Add(ParamCategory, v)
-	}
-
-	for _, v := range p.JobTypes {
-		q.Add(ParamJobType, v)
-	}
-
-	for _, v := range p.EmploymentTypes {
-		q.Add(ParamEmploymentType, v)
-	}
-
 	u.RawQuery = q.Encode()
 	return u.String(), nil
 }
@@ -206,7 +211,7 @@ func (c *Client) Jobs(ctx context.Context, p *JobsRequest) (*JobsResponse, error
 	if err != nil {
 		return nil, err
 	}
-	doc, err := c.getHTML(ctx, rawURL, c.baseURL+jobsPath)
+	doc, err := httpx.GetHTML(ctx, c.httpClient, rawURL, c.htmlHeaders())
 	if err != nil {
 		return nil, fmt.Errorf("search jobs: %w", err)
 	}
@@ -222,8 +227,7 @@ func (c *Client) JobDetail(ctx context.Context, jobID string) (*JobDetailRespons
 	if jobID == "" {
 		return nil, errors.New("job detail: empty job id")
 	}
-	u := c.baseURL + jobDetailPath + "?jobId=" + url.QueryEscape(jobID) + "&source=External+Career+Site"
-	doc, err := c.getHTML(ctx, u, c.baseURL+jobsPath)
+	doc, err := httpx.GetHTML(ctx, c.httpClient, c.baseURL+jobDetailPath+"?jobId="+url.QueryEscape(jobID)+"&source=External+Career+Site", c.htmlHeaders())
 	if err != nil {
 		return nil, fmt.Errorf("job detail %q: %w", jobID, err)
 	}
@@ -239,28 +243,93 @@ func (c *Client) JobDetail(ctx context.Context, jobID string) (*JobDetailRespons
 	return &detail, nil
 }
 
-func (c *Client) getHTML(ctx context.Context, rawURL, referer string) (*goquery.Document, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return nil, err
+// parseSearchHTML parses job cards and total count from a search results page.
+// The results panel wraps both job cards and the "no matching jobs" notice,
+// so its absence means a bot challenge or a redesigned page, not an empty
+// search.
+func parseSearchHTML(doc *goquery.Document) ([]Job, int, error) {
+	if doc.Find("div.results__panel").Length() == 0 {
+		return nil, 0, errors.New("unrecognized search page: results panel missing")
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
-	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
-	if referer != "" {
-		req.Header.Set("Referer", referer)
+	var total int
+	if m := totalRE.FindStringSubmatch(doc.Text()); m != nil {
+		total, _ = strconv.Atoi(m[1])
 	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, err
+	var jobs []Job
+	for _, art := range doc.Find("article.article--result").EachIter() {
+		var j Job
+		if a := art.Find("a.link").First(); a.Length() > 0 {
+			if u, err := url.Parse(a.AttrOr("href", "")); err == nil {
+				j.ID = u.Query().Get("jobId")
+			}
+			j.Title = strings.TrimSpace(a.Text())
+		}
+		j.Location = strings.TrimSpace(art.Find("span.list-item-location").First().Text())
+		j.CareerArea = strings.TrimSpace(art.Find("span.list-item-careerArea").First().Text())
+		j.EmploymentType = strings.TrimSpace(art.Find("span.list-item-employmentType").First().Text())
+		// zh_TW prefix: "職務張貼日: "
+		if t := strings.TrimSpace(art.Find("span.list-item-posted").First().Text()); t != "" {
+			_, j.Posted, _ = strings.Cut(t, ": ")
+		}
+		// xq -q "a[id^='shareButton--email']" -a "href" → mailto href, URL-decode body to get slug,
+		// a path like /zh_TW/careers/JobDetail/{slug}/{id}.
+		if u, err := url.Parse(art.Find(`a[id^='shareButton--email']`).First().AttrOr("href", "")); err == nil {
+			if dec, err := url.QueryUnescape(u.Query().Get("body")); err == nil {
+				if idx := strings.LastIndex(dec, "/JobDetail/"); idx >= 0 {
+					if seg := strings.SplitN(dec[idx+len("/JobDetail/"):], "/", 2); len(seg) == 2 {
+						j.Slug = seg[0]
+					}
+				}
+			}
+		}
+		if j.ID != "" {
+			jobs = append(jobs, j)
+		}
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	return jobs, cmp.Or(total, len(jobs)), nil
+}
+
+// parseDetailHTML parses a job detail page.
+// Field labels (zh_TW): "公司名稱", "工作地點", "專業領域", "職別", "職務類型", "職務張貼日"
+// Field labels (zh_TW): "職務說明" (Responsibilities), "職務要求" (Qualifications) → multiline div children.
+func parseDetailHTML(doc *goquery.Document) (JobDetailResponse, bool) {
+	var d JobDetailResponse
+	if u, err := url.Parse(doc.Find(`link[rel="canonical"]`).First().AttrOr("href", "")); err == nil {
+		if parts := strings.Split(strings.Trim(u.Path, "/"), "/"); len(parts) >= 2 {
+			d.ID, d.Slug = parts[len(parts)-1], parts[len(parts)-2]
+		}
 	}
-	doc, err := goquery.NewDocumentFromReader(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("parse html: %w", err)
+	d.Title = strings.TrimSpace(doc.Find("h2.banner__text__title").First().Text())
+	fields := map[string]*string{
+		"公司名稱":  &d.Company,
+		"工作地點":  &d.Location,
+		"專業領域":  &d.CareerArea,
+		"職別":    &d.JobType,
+		"職務類型":  &d.EmploymentType,
+		"職務張貼日": &d.Posted,
+		"職務說明":  &d.Responsibilities,
+		"職務要求":  &d.Qualifications,
 	}
-	return doc, nil
+	// Each field group (label + value) lives in its own sibling
+	// article.article--details element; collect label-value pairs from the
+	// field divs, in document order. Value divs fall back to the full text
+	// when they have no <div> children.
+	for _, art := range doc.Find("article.article--details").EachIter() {
+		var label string
+		for _, n := range art.Find("div.article__content__view__field__label, div.article__content__view__field__value").EachIter() {
+			if n.HasClass("article__content__view__field__label") {
+				label = strings.TrimSpace(n.Text())
+			} else if dst := fields[label]; dst != nil {
+				var parts []string
+				for _, c := range n.ChildrenFiltered("div").EachIter() {
+					if t := strings.TrimSpace(c.Text()); t != "" {
+						parts = append(parts, t)
+					}
+				}
+				*dst = cmp.Or(strings.Join(parts, "\n"), strings.TrimSpace(n.Text()))
+				label = ""
+			}
+		}
+	}
+	return d, d.Title != ""
 }

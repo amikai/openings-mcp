@@ -4,6 +4,8 @@ import (
 	_ "embed"
 	"net/http"
 	"net/http/httptest"
+
+	"github.com/amikai/openings-mcp/internal/provider/mockhttp"
 )
 
 //go:embed testdata/jobs_rsp.json
@@ -28,23 +30,13 @@ const MockNonRosterBoard = "somestartup"
 // MockNonRosterBoard replays the same fixtures under a non-roster slug.
 // The caller owns the server and must Close it.
 func NewMockServer() *httptest.Server {
-	mux := http.NewServeMux()
-
+	routes := map[string]http.HandlerFunc{
+		"/board/this-board-does-not-exist-xyz/jobs": mockhttp.JSONStatus(http.StatusNotFound, mockJobsUnknownBoardRsp),
+	}
 	for _, board := range []string{"pythian", MockNonRosterBoard} {
-		mux.HandleFunc("/board/"+board+"/jobs", serveMockJSON(http.StatusOK, mockJobsRsp))
-		mux.HandleFunc("/board/"+board+"/jobs/144f31c4-38a4-4666-97b4-2c88a3f123da", serveMockJSON(http.StatusOK, mockJobDetailRsp))
-		mux.HandleFunc("/board/"+board+"/jobs/1b2c3d4e-5f60-4789-8abc-def012345678", serveMockJSON(http.StatusNotFound, mockJobNotFoundRsp))
+		routes["/board/"+board+"/jobs"] = mockhttp.JSON(mockJobsRsp)
+		routes["/board/"+board+"/jobs/144f31c4-38a4-4666-97b4-2c88a3f123da"] = mockhttp.JSON(mockJobDetailRsp)
+		routes["/board/"+board+"/jobs/1b2c3d4e-5f60-4789-8abc-def012345678"] = mockhttp.JSONStatus(http.StatusNotFound, mockJobNotFoundRsp)
 	}
-
-	mux.HandleFunc("/board/this-board-does-not-exist-xyz/jobs", serveMockJSON(http.StatusNotFound, mockJobsUnknownBoardRsp))
-
-	return httptest.NewServer(mux)
-}
-
-func serveMockJSON(status int, data []byte) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		w.Write(data)
-	}
+	return mockhttp.Server(routes)
 }

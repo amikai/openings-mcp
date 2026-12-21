@@ -4,6 +4,8 @@ import (
 	_ "embed"
 	"net/http"
 	"net/http/httptest"
+
+	"github.com/amikai/openings-mcp/internal/provider/mockhttp"
 )
 
 //go:embed testdata/jobs_rsp.json
@@ -20,17 +22,8 @@ var mockCategoriesRsp []byte
 // there is no filtered variant to serve. The caller owns the server and
 // must Close it.
 func NewMockServer() *httptest.Server {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/remote-jobs", serveMockJSON(mockJobsRsp))
-	mux.HandleFunc("/remote-jobs/categories", serveMockJSON(mockCategoriesRsp))
-	return httptest.NewServer(mux)
-}
-
-func serveMockJSON(data []byte) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		// Matches the live API's header; the generated decoder strips the
-		// charset parameter before matching.
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.Write(data)
-	}
+	return mockhttp.Server(map[string]http.HandlerFunc{
+		"/remote-jobs":            mockhttp.JSONUTF8(mockJobsRsp),
+		"/remote-jobs/categories": mockhttp.JSONUTF8(mockCategoriesRsp),
+	})
 }

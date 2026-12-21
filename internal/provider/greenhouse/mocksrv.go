@@ -1,22 +1,23 @@
 package greenhouse
 
 import (
-	_ "embed"
+	"embed"
 	"net/http"
 	"net/http/httptest"
+
+	"github.com/amikai/openings-mcp/internal/provider/mockhttp"
 )
 
-//go:embed testdata/jobs_rsp.json
-var mockJobsRsp []byte
+//go:embed testdata/*.json
+var mockFS embed.FS
 
-//go:embed testdata/jobs_content_rsp.json
-var mockJobsContentRsp []byte
-
-//go:embed testdata/job_detail_rsp.json
-var mockJobDetailRsp []byte
-
-//go:embed testdata/job_detail_full_rsp.json
-var mockJobDetailFullRsp []byte
+func mustMock(name string) []byte {
+	b, err := mockFS.ReadFile("testdata/" + name)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
 
 // MockNonRosterBoard is a board token deliberately absent from
 // companies.yaml, so ats-layer tests can exercise non-roster behavior.
@@ -29,40 +30,20 @@ const MockNonRosterBoard = "somestartup"
 // adapter tests have stable content=true data. The caller owns the server
 // and must Close it.
 func NewMockServer() *httptest.Server {
-	mux := http.NewServeMux()
-
-	mux.HandleFunc("/boards/safariai/jobs", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("content") == "true" {
-			serveMockJSON(mockJobsContentRsp)(w, r)
-			return
-		}
-		serveMockJSON(mockJobsRsp)(w, r)
+	detail := mockhttp.JSON(mustMock("job_detail_rsp.json"))
+	return mockhttp.Server(map[string]http.HandlerFunc{
+		"/boards/safariai/jobs": mockhttp.QuerySwitch(
+			"content",
+			map[string]http.HandlerFunc{"true": mockhttp.JSON(mustMock("jobs_content_rsp.json"))},
+			mockhttp.JSON(mustMock("jobs_rsp.json")),
+		),
+		"/boards/anthropic/jobs/4461450008": mockhttp.QuerySwitch(
+			"questions",
+			map[string]http.HandlerFunc{"true": mockhttp.JSON(mustMock("job_detail_full_rsp.json"))},
+			detail,
+		),
+		"/boards/" + MockNonRosterBoard + "/jobs/4461450008": detail,
+		"/boards/doesnotexist/jobs":                          mockhttp.Status(http.StatusNotFound),
+		"/boards/anthropic/jobs/999999999999":                mockhttp.Status(http.StatusNotFound),
 	})
-
-	mux.HandleFunc("/boards/anthropic/jobs/4461450008", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("questions") == "true" {
-			serveMockJSON(mockJobDetailFullRsp)(w, r)
-			return
-		}
-		serveMockJSON(mockJobDetailRsp)(w, r)
-	})
-
-	mux.HandleFunc("/boards/"+MockNonRosterBoard+"/jobs/4461450008", serveMockJSON(mockJobDetailRsp))
-
-	mux.HandleFunc("/boards/doesnotexist/jobs", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
-	})
-
-	mux.HandleFunc("/boards/anthropic/jobs/999999999999", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
-	})
-
-	return httptest.NewServer(mux)
-}
-
-func serveMockJSON(data []byte) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.Write(data)
-	}
 }

@@ -4,6 +4,8 @@ import (
 	_ "embed"
 	"net/http"
 	"net/http/httptest"
+
+	"github.com/amikai/openings-mcp/internal/provider/mockhttp"
 )
 
 //go:embed testdata/jobs_rsp.json
@@ -25,17 +27,10 @@ const MockUnknownTag = "doesnotexisttag12345"
 // except MockUnknownTag which gets the legal-only fixture. The caller
 // owns the server and must Close it.
 func NewMockServer() *httptest.Server {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/api", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Query().Get("tags") {
-		case "":
-			w.Write(mockJobsRsp)
-		case MockUnknownTag:
-			w.Write(mockJobsTagsEmptyRsp)
-		default:
-			w.Write(mockJobsTagsRsp)
-		}
+	return mockhttp.Server(map[string]http.HandlerFunc{
+		"/api": mockhttp.QuerySwitch("tags", map[string]http.HandlerFunc{
+			"":             mockhttp.JSON(mockJobsRsp),
+			MockUnknownTag: mockhttp.JSON(mockJobsTagsEmptyRsp),
+		}, mockhttp.JSON(mockJobsTagsRsp)),
 	})
-	return httptest.NewServer(mux)
 }

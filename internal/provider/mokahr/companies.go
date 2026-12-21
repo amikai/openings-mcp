@@ -3,10 +3,8 @@ package mokahr
 import (
 	_ "embed"
 	"fmt"
-	"slices"
-	"strings"
 
-	"github.com/goccy/go-yaml"
+	"github.com/amikai/openings-mcp/internal/provider/roster"
 )
 
 //go:embed companies.yaml
@@ -29,39 +27,27 @@ type Company struct {
 
 // Slug is the company's key across this package and the ATS registry. The
 // site id is part of it because a tenant alone does not identify a job set.
-func (c Company) Slug() string { return c.Org + "/" + c.Site }
+func (c Company) Slug() string {
+	return c.Org + "/" + c.Site
+}
 
 // CareersURL returns the company's human-facing job-listing page.
-func (c Company) CareersURL() string { return CareersURL(c.Org, c.Site) }
-
-// Companies holds every confirmed MokaHR careers site, sorted by company name.
-var Companies = mustLoadCompanies()
-
-// CompaniesBySlug looks up a confirmed company by "<org>/<site>" slug. Keys
-// are lowercased, so callers must lowercase their input before indexing.
-var CompaniesBySlug = buildSlugIndex(Companies)
-
-// mustLoadCompanies parses the embedded companies.yaml. A parse failure is a
-// build-time bug in a file this package owns, not a runtime condition to
-// recover from.
-func mustLoadCompanies() []Company {
-	var cs []Company
-	if err := yaml.Unmarshal(companiesYAML, &cs); err != nil {
-		panic(fmt.Sprintf("mokahr: parse companies.yaml: %v", err))
-	}
-	for _, c := range cs {
-		if c.Name == "" || c.Org == "" || c.Site == "" {
-			panic(fmt.Sprintf("mokahr: companies.yaml entry %+v is missing company, org, or site", c))
-		}
-	}
-	slices.SortFunc(cs, func(a, b Company) int { return strings.Compare(a.Name, b.Name) })
-	return cs
+func (c Company) CareersURL() string {
+	return CareersURL(c.Org, c.Site)
 }
 
-func buildSlugIndex(cs []Company) map[string]Company {
-	m := make(map[string]Company, len(cs))
-	for _, c := range cs {
-		m[strings.ToLower(c.Slug())] = c
-	}
-	return m
-}
+var (
+	// Companies holds every confirmed MokaHR careers site, sorted by company name.
+	Companies = roster.MustLoadWith("mokahr", companiesYAML, roster.Spec[Company]{
+		Name: func(c Company) string { return c.Name },
+		Validate: func(c *Company) error {
+			if c.Name == "" || c.Org == "" || c.Site == "" {
+				return fmt.Errorf("entry %+v is missing company, org, or site", *c)
+			}
+			return nil
+		},
+	})
+	// CompaniesBySlug looks up a confirmed company by "<org>/<site>" slug. Keys
+	// are lowercased, so callers must lowercase their input before indexing.
+	CompaniesBySlug = roster.Index(Companies, func(c Company) string { return c.Slug() })
+)

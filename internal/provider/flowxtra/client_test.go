@@ -8,128 +8,141 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestListJobs(t *testing.T) {
+func TestClient(t *testing.T) {
 	srv := NewMockServer()
-	defer srv.Close()
-
-	client, err := NewClient(srv.URL)
+	t.Cleanup(srv.Close)
+	c, err := NewClient(srv.URL)
 	require.NoError(t, err)
+	ctx := t.Context()
 
-	res, err := client.ListJobs(t.Context(), ListJobsParams{PerPage: NewOptInt(3)})
+	res, err := c.ListJobs(ctx, ListJobsParams{PerPage: NewOptInt(3)})
 	require.NoError(t, err)
-
-	assert.True(t, res.Success)
-	assert.Equal(t, "200", res.Message)
-	assert.Equal(t, 1, res.Data.CurrentPage)
-	assert.Equal(t, 39, res.Data.LastPage)
-	assert.Equal(t, 3, res.Data.PerPage)
-	assert.Equal(t, 116, res.Data.Total)
 	require.Len(t, res.Data.Data, 3)
-
 	first := res.Data.Data[0]
-	assert.Equal(t, "M88PB", first.HasID)
-	assert.Equal(t, "Operario/a de envasado", first.Title)
-	assert.Equal(t, "Arogreen", first.NameCompany)
-	assert.Equal(t, "On-site", first.Workplace)
-	assert.Equal(t, "EUR", first.Currency)
-	// date_share is RFC3339 with fractional seconds; see openapi.yaml.
-	assert.True(t, first.DateShare.Equal(time.Date(2026, time.July, 23, 16, 22, 27, 0, time.UTC)))
-	assert.Equal(t, NewNilFloat64(21000), first.MinSalary)
-	assert.True(t, first.MaxSalary.Null)
-	assert.True(t, first.Salary.Null)
-	assert.Equal(t, "year", first.RateSalary)
-	// city_company may be empty while state/country are set.
-	assert.Empty(t, first.CityCompany)
-	assert.Equal(t, "Barcelona", first.StateCompany)
-	assert.Equal(t, "Spain", first.CountryCompany)
 	require.Len(t, first.EmploymentTypes, 1)
-	assert.Equal(t, "Full-time", first.EmploymentTypes[0].Name)
-	// List rows always carry the flowxtra.com apply URL (the detail
-	// endpoint serves the company's own career-page URL instead).
-	assert.Equal(t, "https://flowxtra.com/apply/M88PB", first.UrlJobApplay)
+	// date_share is RFC3339 with fractional seconds (see openapi.yaml);
+	// city_company may be empty while state/country are set. List rows always
+	// carry the flowxtra.com apply URL (the detail endpoint serves the company's
+	// own career-page URL instead).
+	assert.Equal(t, []any{
+		true,
+		"200",
+		1,
+		39,
+		3,
+		116,
+		"M88PB",
+		"Operario/a de envasado",
+		"Arogreen",
+		"On-site",
+		"EUR",
+		true,
+		NewNilFloat64(21000),
+		true,
+		true,
+		"year",
+		"",
+		"Barcelona",
+		"Spain",
+		"Full-time",
+		"https://flowxtra.com/apply/M88PB",
+		"Remote",
+	},
+		[]any{
+			res.Success,
+			res.Message,
+			res.Data.CurrentPage,
+			res.Data.LastPage,
+			res.Data.PerPage,
+			res.Data.Total,
+			first.HasID,
+			first.Title,
+			first.NameCompany,
+			first.Workplace,
+			first.Currency,
+			first.DateShare.Equal(time.Date(2026, time.July, 23, 16, 22, 27, 0, time.UTC)),
+			first.MinSalary,
+			first.MaxSalary.Null,
+			first.Salary.Null,
+			first.RateSalary,
+			first.CityCompany,
+			first.StateCompany,
+			first.CountryCompany,
+			first.EmploymentTypes[0].Name,
+			first.UrlJobApplay,
+			res.Data.Data[1].Workplace,
+		})
 
-	assert.Equal(t, "Remote", res.Data.Data[1].Workplace)
-}
-
-// TestListJobsFiltered guards the server-side narrowing path: a
-// search-key request returns a smaller board, not the full dump.
-func TestListJobsFiltered(t *testing.T) {
-	srv := NewMockServer()
-	defer srv.Close()
-
-	client, err := NewClient(srv.URL)
+	// A search-key request returns a smaller board, not the full dump.
+	fres, err := c.ListJobs(ctx, ListJobsParams{SearchKey: NewOptString("sales"), PerPage: NewOptInt(3)})
 	require.NoError(t, err)
-
-	res, err := client.ListJobs(t.Context(), ListJobsParams{
-		SearchKey: NewOptString("sales"),
-		PerPage:   NewOptInt(3),
+	require.NotEmpty(t, fres.Data.Data)
+	assert.Equal(t, []any{
+		4,
+		"sales",
+		"3S Spring",
+		"Remote",
+	}, []any{
+		fres.Data.Total,
+		fres.Data.Data[0].Title,
+		fres.Data.Data[0].NameCompany,
+		fres.Data.Data[0].Workplace,
 	})
+
+	// date_expired is present-but-null on open-ended postings. Detail serves the
+	// company's own career-page apply URL.
+	dres, err := c.GetJobDetail(ctx, GetJobDetailParams{HasId: "M88PB"})
 	require.NoError(t, err)
-
-	assert.Equal(t, 4, res.Data.Total)
-	require.NotEmpty(t, res.Data.Data)
-	first := res.Data.Data[0]
-	assert.Equal(t, "sales", first.Title)
-	assert.Equal(t, "3S Spring", first.NameCompany)
-	assert.Equal(t, "Remote", first.Workplace)
-}
-
-func TestGetJobDetail(t *testing.T) {
-	srv := NewMockServer()
-	defer srv.Close()
-
-	client, err := NewClient(srv.URL)
-	require.NoError(t, err)
-
-	res, err := client.GetJobDetail(t.Context(), GetJobDetailParams{HasId: "M88PB"})
-	require.NoError(t, err)
-
-	envelope, ok := res.(*JobDetailEnvelope)
-	require.True(t, ok, "expected *JobDetailEnvelope, got %T", res)
-	assert.True(t, envelope.Success)
-
-	job := envelope.Data
-	assert.Equal(t, "M88PB", job.HasID)
-	assert.Equal(t, "Operario/a de envasado", job.Title)
-	assert.Equal(t, "On-site", job.Workplace)
-	assert.Equal(t, NewOptNilString("Midlevel"), job.Seniority)
-	assert.Contains(t, job.Description, "Arogreen")
-	assert.Equal(t, "EUR", job.Currency)
-	// date_expired is present-but-null on open-ended postings.
-	assert.True(t, job.DateExpired.Null)
-	assert.Equal(t, NewNilFloat64(21000), job.MinSalary)
-	// Detail serves the company's own career-page apply URL.
-	assert.Equal(t, "https://arogreen.postular.link/job/operarioa-de-envasado/M88PB", job.UrlJobApplay)
-
-	assert.Equal(t, "Arogreen", job.Company.Name)
-	assert.Equal(t, NewOptNilString("https://www.arogreen.com"), job.Company.Website)
-	assert.Equal(t, NewOptNilString("postular.link"), job.Company.CareerDomain)
-
+	env := dres.(*JobDetailEnvelope)
+	job := env.Data
 	require.Len(t, job.JobTypeJob, 1)
-	assert.Equal(t, "Full-time", job.JobTypeJob[0].Name)
-
 	require.True(t, job.CompanyOffice.Set)
-	office := job.CompanyOffice.Value
-	assert.Equal(t, NewOptNilString("Flassaders 18, Santa Perpètua de Mogoda"), office.Address)
-	require.True(t, office.Country.Set)
-	assert.Equal(t, "Spain", office.Country.Value.Name)
-	require.True(t, office.State.Set)
-	assert.Equal(t, "Barcelona", office.State.Value.Name)
-}
+	off := job.CompanyOffice.Value
+	assert.Equal(t, []any{
+		true,
+		"M88PB",
+		"Operario/a de envasado",
+		"On-site",
+		NewOptNilString("Midlevel"),
+		"EUR",
+		true,
+		NewNilFloat64(21000),
+		"https://arogreen.postular.link/job/operarioa-de-envasado/M88PB",
+		"Arogreen",
+		NewOptNilString("https://www.arogreen.com"),
+		NewOptNilString("postular.link"),
+		"Full-time",
+		NewOptNilString("Flassaders 18, Santa Perpètua de Mogoda"),
+		true,
+		"Spain",
+		true,
+		"Barcelona",
+	},
+		[]any{
+			env.Success,
+			job.HasID,
+			job.Title,
+			job.Workplace,
+			job.Seniority,
+			job.Currency,
+			job.DateExpired.Null,
+			job.MinSalary,
+			job.UrlJobApplay,
+			job.Company.Name,
+			job.Company.Website,
+			job.Company.CareerDomain,
+			job.JobTypeJob[0].Name,
+			off.Address,
+			off.Country.Set,
+			off.Country.Value.Name,
+			off.State.Set,
+			off.State.Value.Name,
+		})
+	assert.Contains(t, job.Description, "Arogreen")
 
-// TestGetJobDetailNotFound guards the clean JSON 404 for unknown ids.
-func TestGetJobDetailNotFound(t *testing.T) {
-	srv := NewMockServer()
-	defer srv.Close()
-
-	client, err := NewClient(srv.URL)
+	// An unknown id is a clean JSON 404.
+	nfRes, err := c.GetJobDetail(ctx, GetJobDetailParams{HasId: "ZZZZZ99"})
 	require.NoError(t, err)
-
-	res, err := client.GetJobDetail(t.Context(), GetJobDetailParams{HasId: "ZZZZZ99"})
-	require.NoError(t, err)
-
-	notFound, ok := res.(*NotFoundError)
-	require.True(t, ok, "expected *NotFoundError, got %T", res)
-	assert.False(t, notFound.Success)
-	assert.Equal(t, "Central job not found", notFound.Message)
+	nf := nfRes.(*NotFoundError)
+	assert.Equal(t, []any{false, "Central job not found"}, []any{nf.Success, nf.Message})
 }

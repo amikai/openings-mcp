@@ -9,113 +9,42 @@ import (
 
 func TestJobDetailKeyFromPath(t *testing.T) {
 	t.Parallel()
-	cases := []struct {
-		name         string
-		externalPath string
-		wantLocation string
-		wantTitle    string
-		wantOK       bool
+	for _, tc := range []struct {
+		name, path, loc, title string
+		ok                     bool
 	}{
-		{
-			name:         "typical two-segment path",
-			externalPath: "/job/US-CA-Remote/Software-Engineer_JR12345",
-			wantLocation: "US-CA-Remote",
-			wantTitle:    "Software-Engineer_JR12345",
-			wantOK:       true,
-		},
-		{
-			name:         "title containing extra double-dashes still cuts on the first slash",
-			externalPath: "/job/US-CA-Remote/Software-Engineer--CUDA_JR12345",
-			wantLocation: "US-CA-Remote",
-			wantTitle:    "Software-Engineer--CUDA_JR12345",
-			wantOK:       true,
-		},
-		{
-			name:         "missing /job/ prefix is rejected",
-			externalPath: "US-CA-Remote/Software-Engineer_JR12345",
-			wantOK:       false,
-		},
-		{
-			name:         "other leading segment is rejected",
-			externalPath: "/details/US-CA-Remote/Software-Engineer_JR12345",
-			wantOK:       false,
-		},
-		{
-			name:         "location-less single segment is accepted",
-			externalPath: "/job/APSCA-Certified-Social-Compliance-Auditor_JR0019413",
-			wantLocation: "",
-			wantTitle:    "APSCA-Certified-Social-Compliance-Auditor_JR0019413",
-			wantOK:       true,
-		},
-		{
-			name:         "trailing slash (empty titleSlug) fails",
-			externalPath: "/job/US-CA-Remote/",
-			wantOK:       false,
-		},
-		{
-			name:         "empty location with titleSlug is accepted",
-			externalPath: "/job//Software-Engineer_JR12345",
-			wantLocation: "",
-			wantTitle:    "Software-Engineer_JR12345",
-			wantOK:       true,
-		},
-		{
-			name:         "extra path segments fail instead of percent-encoding the slash",
-			externalPath: "/job/US/CA/Software-Engineer_JR12345",
-			wantOK:       false,
-		},
-		{
-			name:         "bare /job/ with no slug fails",
-			externalPath: "/job/",
-			wantOK:       false,
-		},
-	}
-	for _, tc := range cases {
+		{"two segments", "/job/US-CA-Remote/Software-Engineer_JR12345", "US-CA-Remote", "Software-Engineer_JR12345", true},
+		{"double dashes", "/job/US-CA-Remote/Software-Engineer--CUDA_JR12345", "US-CA-Remote", "Software-Engineer--CUDA_JR12345", true},
+		{"location-less", "/job/APSCA-Certified-Social-Compliance-Auditor_JR0019413", "", "APSCA-Certified-Social-Compliance-Auditor_JR0019413", true},
+		{"empty location", "/job//Software-Engineer_JR12345", "", "Software-Engineer_JR12345", true},
+		{"missing prefix", "US-CA-Remote/Software-Engineer_JR12345", "", "", false},
+		{"other prefix", "/details/US-CA-Remote/Software-Engineer_JR12345", "", "", false},
+		{"trailing slash", "/job/US-CA-Remote/", "", "", false},
+		{"extra segments", "/job/US/CA/Software-Engineer_JR12345", "", "", false},
+		{"bare /job/", "/job/", "", "", false},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			gotLocation, gotTitle, gotOK := JobDetailKeyFromPath(tc.externalPath)
-			assert.Equal(t, tc.wantOK, gotOK)
-			assert.Equal(t, tc.wantLocation, gotLocation)
-			assert.Equal(t, tc.wantTitle, gotTitle)
+			loc, title, ok := JobDetailKeyFromPath(tc.path)
+			assert.Equal(t, tc.ok, ok)
+			assert.Equal(t, tc.loc, loc)
+			assert.Equal(t, tc.title, title)
 		})
 	}
 }
 
 func TestPublicSiteURL(t *testing.T) {
 	t.Parallel()
-	cases := []struct {
-		name    string
-		baseURL string
-		want    string
-		wantErr bool
+	for _, tc := range []struct {
+		name, baseURL, want string
+		wantErr             bool
 	}{
-		{
-			name:    "NVIDIA's tenant shape",
-			baseURL: "https://nvidia.wd5.myworkdayjobs.com/wday/cxs/nvidia/NVIDIAExternalCareerSite",
-			want:    "https://nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCareerSite",
-		},
-		{
-			name:    "a different tenant/pod/site",
-			baseURL: "https://acme.wd3.myworkdayjobs.com/wday/cxs/acme/AcmeCareers",
-			want:    "https://acme.wd3.myworkdayjobs.com/AcmeCareers",
-		},
-		{
-			name:    "trailing slash on base URL",
-			baseURL: "https://acme.wd3.myworkdayjobs.com/wday/cxs/acme/AcmeCareers/",
-			want:    "https://acme.wd3.myworkdayjobs.com/AcmeCareers",
-		},
-		{
-			name:    "no path segments",
-			baseURL: "https://acme.wd3.myworkdayjobs.com/",
-			wantErr: true,
-		},
-		{
-			name:    "unparseable URL",
-			baseURL: "://not-a-url",
-			wantErr: true,
-		},
-	}
-	for _, tc := range cases {
+		{"nvidia", "https://nvidia.wd5.myworkdayjobs.com/wday/cxs/nvidia/NVIDIAExternalCareerSite", "https://nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCareerSite", false},
+		{"acme", "https://acme.wd3.myworkdayjobs.com/wday/cxs/acme/AcmeCareers", "https://acme.wd3.myworkdayjobs.com/AcmeCareers", false},
+		{"trailing slash", "https://acme.wd3.myworkdayjobs.com/wday/cxs/acme/AcmeCareers/", "https://acme.wd3.myworkdayjobs.com/AcmeCareers", false},
+		{"no segments", "https://acme.wd3.myworkdayjobs.com/", "", true},
+		{"invalid url", "://not-a-url", "", true},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			got, err := PublicSiteURL(tc.baseURL)

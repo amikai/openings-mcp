@@ -1,16 +1,35 @@
+// Package lever provides a Lever postings API client and curated site roster.
 package lever
 
 import (
-	_ "embed"
-	"fmt"
-	"slices"
-	"strings"
+	"embed"
+	"net/http"
+	"net/http/httptest"
 
-	"github.com/goccy/go-yaml"
+	"github.com/amikai/openings-mcp/internal/provider/mockhttp"
+	"github.com/amikai/openings-mcp/internal/provider/roster"
+)
+
+// MockNotFoundSite and MockNotFoundPostingID trigger the mock server's
+// error path so tests can exercise non-200 handling: listing
+// MockNotFoundSite's postings or requesting MockNotFoundPostingID's detail
+// returns a 404 with the same JSON error body the real API sends for an
+// unknown site or posting.
+const (
+	MockNotFoundSite      = "mock-404-site"
+	MockNotFoundPostingID = "mock-404-posting"
 )
 
 //go:embed companies.yaml
 var companiesYAML []byte
+
+//go:embed testdata/*.json
+var mockFS embed.FS
+
+func fixture(name string) []byte {
+	b, _ := mockFS.ReadFile("testdata/" + name)
+	return b
+}
 
 // Company is a confirmed Lever tenant from the curated
 // internal/provider/lever/companies.yaml. Site is the slug that namespaces
@@ -23,38 +42,36 @@ type Company struct {
 	Site string `yaml:"site" json:"site"`
 }
 
-// careersURLTpl formats a Lever job board page URL (e.g. "https://jobs.lever.co/leverdemo").
-const careersURLTpl = "https://jobs.lever.co/%s"
-
 // CareersURL returns the company's human-facing job board page, e.g.
 // https://jobs.lever.co/leverdemo. API calls instead pass Site directly.
 func (c Company) CareersURL() string {
-	return fmt.Sprintf(careersURLTpl, c.Site)
+	return "https://jobs.lever.co/" + c.Site
 }
 
-// Companies holds every confirmed Lever tenant, sorted by company name.
-var Companies = mustLoadCompanies()
+var (
+	// Companies holds every confirmed Lever tenant, sorted by company name.
+	Companies = roster.MustLoad("lever", companiesYAML, func(c Company) string { return c.Name })
+	// CompaniesBySite looks up a confirmed tenant by site slug. Keys are
+	// lowercase slugs as they appear in companies.yaml.
+	CompaniesBySite = roster.IndexExact(Companies, func(c Company) string { return c.Site })
+)
 
-// CompaniesBySite looks up a confirmed tenant by site slug. Keys are
-// lowercase slugs as they appear in companies.yaml.
-var CompaniesBySite = buildSiteIndex(Companies)
-
-// mustLoadCompanies parses the embedded companies.yaml. A parse failure is
-// a build-time bug in a file this package owns, not a runtime condition to
-// recover from.
-func mustLoadCompanies() []Company {
-	var cs []Company
-	if err := yaml.Unmarshal(companiesYAML, &cs); err != nil {
-		panic(fmt.Sprintf("lever: parse companies.yaml: %v", err))
+// NewMockServer returns an httptest.Server that mimics the Lever Postings
+// API with canned leverdemo fixture responses, so tests never hit the real
+// site. The caller owns the server and must Close it.
+func NewMockServer() *httptest.Server {
+	notFound := []byte(`{"ok":false,"error":"Document not found"}`)
+	serve := func(param, nf, file string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if r.PathValue(param) == nf {
+				mockhttp.WriteJSON(w, http.StatusNotFound, notFound)
+				return
+			}
+			mockhttp.WriteJSON(w, http.StatusOK, fixture(file))
+		}
 	}
-	slices.SortFunc(cs, func(a, b Company) int { return strings.Compare(a.Name, b.Name) })
-	return cs
-}
-
-func buildSiteIndex(cs []Company) map[string]Company {
-	m := make(map[string]Company, len(cs))
-	for _, c := range cs {
-		m[c.Site] = c
-	}
-	return m
+	return mockhttp.Server(map[string]http.HandlerFunc{
+		"/v0/postings/{site}":             serve("site", MockNotFoundSite, "postings_rsp.json"),
+		"/v0/postings/{site}/{postingId}": serve("postingId", MockNotFoundPostingID, "posting_detail_rsp.json"),
+	})
 }

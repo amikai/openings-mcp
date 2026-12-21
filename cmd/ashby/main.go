@@ -3,117 +3,63 @@ package main
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"strings"
 	"time"
 
-	"github.com/jaytaylor/html2text"
 	"github.com/peterbourgon/ff/v4"
-	"github.com/peterbourgon/ff/v4/ffhelp"
 
+	"github.com/amikai/openings-mcp/internal/cli"
 	ashby "github.com/amikai/openings-mcp/internal/provider/ashby"
 )
 
-// apiBaseURL is Ashby's public posting API origin — the single production
-// server in the provider's openapi.yaml.
-const apiBaseURL = "https://api.ashbyhq.com"
-
-func main() {
-	os.Exit(run())
-}
+func main() { os.Exit(run()) }
 
 func run() int {
-	rootFlags := ff.NewFlagSet("ashby")
-	var (
-		board   = rootFlags.StringLong("board", "", "confirmed Ashby board slug, e.g. openai (see 'ashby companies' for the full list)")
-		timeout = rootFlags.DurationLong("timeout", 60*time.Second, "request timeout")
-		format  = rootFlags.StringEnumLong("format", "output format", "text", "json")
-	)
-	rootCmd := &ff.Command{
-		Name:  "ashby",
-		Usage: "ashby --board BOARD [FLAGS] <companies|search|get> [FLAGS]",
-		Flags: rootFlags,
-	}
+	root, rootFlags, timeout, format := cli.NewRoot("ashby", "ashby --board BOARD [FLAGS] <companies|search|get> [FLAGS]")
+	board := rootFlags.StringLong("board", "", "confirmed Ashby board slug, e.g. openai (see 'ashby companies' for the full list)")
 
-	companiesFlags := ff.NewFlagSet("companies").SetParent(rootFlags)
-	companiesCmd := &ff.Command{
-		Name:      "companies",
-		Usage:     "ashby companies [--format text|json]",
-		ShortHelp: "list confirmed Ashby boards (company name and board slug)",
-		Flags:     companiesFlags,
-		Exec: func(ctx context.Context, args []string) error {
-			return runCompanies(*format)
-		},
-	}
-	rootCmd.Subcommands = append(rootCmd.Subcommands, companiesCmd)
+	cli.Sub(root, "companies",
+		"ashby companies [--format text|json]",
+		"list confirmed Ashby boards (company name and board slug)",
+		func(*ff.FlagSet) func(context.Context, []string) error {
+			return func(_ context.Context, args []string) error {
+				if err := cli.NoArgs("companies", args); err != nil {
+					return err
+				}
+				return cli.PrintCompanies(*format, ashby.Companies, func(c ashby.Company) string { return fmt.Sprintf("%s (%s)", c.Name, c.Board) })
+			}
+		})
 
-	searchFS := ff.NewFlagSet("search").SetParent(rootFlags)
-	keyword := searchFS.StringLong("keyword", "", "case-insensitive substring filter on job titles (empty lists every job)")
-	searchCmd := &ff.Command{
-		Name:      "search",
-		Usage:     "ashby --board BOARD search [--keyword TEXT] [--format text|json]",
-		ShortHelp: "list a board's jobs as summaries (client-side keyword filter)",
-		Flags:     searchFS,
-		Exec: func(ctx context.Context, args []string) error {
-			return runSearch(ctx, searchFlags{board: *board, timeout: *timeout, keyword: *keyword, format: *format})
-		},
-	}
-	rootCmd.Subcommands = append(rootCmd.Subcommands, searchCmd)
+	cli.Sub(root, "search",
+		"ashby --board BOARD search [--keyword TEXT] [--format text|json]",
+		"list a board's jobs as summaries (client-side keyword filter)",
+		func(fs *ff.FlagSet) func(context.Context, []string) error {
+			keyword := fs.StringLong("keyword", "", "case-insensitive substring filter on job titles (empty lists every job)")
+			return func(ctx context.Context, args []string) error {
+				if err := cli.NoArgs("search", args); err != nil {
+					return err
+				}
+				return runSearch(ctx, searchFlags{board: *board, timeout: *timeout, keyword: *keyword, format: *format})
+			}
+		})
 
-	getFS := ff.NewFlagSet("get").SetParent(rootFlags)
-	jobID := getFS.StringLong("id", "", "job posting UUID from search results")
-	getCmd := &ff.Command{
-		Name:      "get",
-		Usage:     "ashby --board BOARD get --id UUID [--format text|json]",
-		ShortHelp: "print one job in full (description and compensation)",
-		Flags:     getFS,
-		Exec: func(ctx context.Context, args []string) error {
-			return runGet(ctx, getFlags{board: *board, timeout: *timeout, jobID: *jobID, format: *format})
-		},
-	}
-	rootCmd.Subcommands = append(rootCmd.Subcommands, getCmd)
+	cli.Sub(root, "get",
+		"ashby --board BOARD get --id UUID [--format text|json]",
+		"print one job in full (description and compensation)",
+		func(fs *ff.FlagSet) func(context.Context, []string) error {
+			jobID := fs.StringLong("id", "", "job posting UUID from search results")
+			return func(ctx context.Context, args []string) error {
+				if err := cli.NoArgs("get", args); err != nil {
+					return err
+				}
+				return runGet(ctx, getFlags{board: *board, timeout: *timeout, jobID: *jobID, format: *format})
+			}
+		})
 
-	if err := rootCmd.Parse(os.Args[1:]); err != nil {
-		fmt.Fprintln(os.Stderr, ffhelp.Command(rootCmd.GetSelected()))
-		if errors.Is(err, ff.ErrHelp) {
-			return 0
-		}
-		fmt.Fprintln(os.Stderr, "err:", err)
-		return 1
-	}
-
-	if rootCmd.GetSelected() == rootCmd {
-		fmt.Fprintln(os.Stderr, ffhelp.Command(rootCmd))
-		fmt.Fprintln(os.Stderr, "err: a subcommand (companies, search, or get) is required")
-		return 1
-	}
-
-	if err := rootCmd.Run(context.Background()); err != nil {
-		fmt.Fprintln(os.Stderr, "err:", err)
-		return 1
-	}
-	return 0
-}
-
-// runCompanies lists every confirmed Ashby board embedded in the CLI
-// (internal/provider/ashby/companies.yaml), sorted by company name. It
-// makes no network call.
-func runCompanies(format string) error {
-	cs := ashby.Companies
-
-	if format == "json" {
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		return enc.Encode(cs)
-	}
-
-	for _, c := range cs {
-		fmt.Printf("%s (%s)\n", c.Name, c.Board)
-	}
-	return nil
+	return cli.Run(root, "companies, search, or get")
 }
 
 // fetchBoard validates the board slug against the embedded roster, then
@@ -128,19 +74,14 @@ func fetchBoard(ctx context.Context, board string, timeout time.Duration) (*ashb
 	if _, ok := ashby.CompaniesByBoard[slug]; !ok {
 		return nil, fmt.Errorf("board %q not found; run 'ashby companies' to see supported boards", board)
 	}
-
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	client, err := ashby.NewClient(apiBaseURL)
+	client, err := ashby.NewClient("https://api.ashbyhq.com")
 	if err != nil {
 		return nil, err
 	}
-
-	res, err := client.GetJobBoard(ctx, ashby.GetJobBoardParams{
-		JobBoardName:        slug,
-		IncludeCompensation: ashby.NewOptBool(true),
-	})
+	res, err := client.GetJobBoard(ctx, ashby.GetJobBoardParams{JobBoardName: slug, IncludeCompensation: ashby.NewOptBool(true)})
 	if err != nil {
 		return nil, err
 	}
@@ -154,9 +95,6 @@ func fetchBoard(ctx context.Context, board string, timeout time.Duration) (*ashb
 	}
 }
 
-// jobSummaryJSON is the --format json shape for one search result and the
-// summary header of a get result: the compact fields a listing needs, no
-// description.
 type jobSummaryJSON struct {
 	ID                 string   `json:"id,omitempty"`
 	Title              string   `json:"title"`
@@ -171,11 +109,6 @@ type jobSummaryJSON struct {
 	URL                string   `json:"url"`
 }
 
-type searchResultJSON struct {
-	Total int              `json:"total"`
-	Jobs  []jobSummaryJSON `json:"jobs"`
-}
-
 func summarize(j *ashby.JobPosting) jobSummaryJSON {
 	s := jobSummaryJSON{
 		ID:         j.ID.Value,
@@ -184,18 +117,15 @@ func summarize(j *ashby.JobPosting) jobSummaryJSON {
 		Team:       j.Team.Value,
 		Location:   j.Location.Value,
 		URL:        j.JobUrl.Value,
+		// Both fields are documented as always present but observed as null on
+		// many boards; a null stays empty/omitted rather than defaulting to
+		// OnSite/false.
+		WorkplaceType: string(j.WorkplaceType.Or("")),
 	}
 	if v, ok := j.PublishedAt.Get(); ok {
 		s.PublishedAt = v.Format("2006-01-02")
 	}
-	// Both fields are documented as always present but observed as null on
-	// many boards; a null stays empty/omitted rather than defaulting to
-	// OnSite/false.
-	if !j.WorkplaceType.Null {
-		s.WorkplaceType = string(j.WorkplaceType.Value)
-	}
-	if !j.IsRemote.Null {
-		v := j.IsRemote.Value
+	if v, ok := j.IsRemote.Get(); ok {
 		s.IsRemote = &v
 	}
 	for _, sl := range j.SecondaryLocations {
@@ -203,22 +133,17 @@ func summarize(j *ashby.JobPosting) jobSummaryJSON {
 			s.SecondaryLocations = append(s.SecondaryLocations, sl.Location.Value)
 		}
 	}
+	// Get skips both unset and null summaries (a job with compensation
+	// enabled but no published ranges sends null).
 	if j.Compensation.Set {
-		// Get skips both unset and null summaries (a job with compensation
-		// enabled but no published ranges sends null).
-		if v, ok := j.Compensation.Value.CompensationTierSummary.Get(); ok {
-			s.Compensation = v
-		}
+		s.Compensation = j.Compensation.Value.CompensationTierSummary.Or("")
 	}
 	return s
 }
 
-// searchFlags carries the parsed "search" subcommand flags into runSearch.
 type searchFlags struct {
-	board   string
-	timeout time.Duration
-	keyword string
-	format  string
+	board, keyword, format string
+	timeout                time.Duration
 }
 
 // runSearch fetches the whole board and prints summaries, optionally
@@ -229,23 +154,16 @@ func runSearch(ctx context.Context, f searchFlags) error {
 	if err != nil {
 		return err
 	}
-
 	matched := make([]jobSummaryJSON, 0, len(resp.Jobs))
 	for _, j := range resp.Jobs {
-		if f.keyword != "" && !strings.Contains(strings.ToLower(j.Title.Value), strings.ToLower(f.keyword)) {
-			continue
+		if cli.ContainsFold(j.Title.Value, f.keyword) {
+			matched = append(matched, summarize(&j))
 		}
-		matched = append(matched, summarize(&j))
 	}
-
 	if f.format == "json" {
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		return enc.Encode(searchResultJSON{Total: len(resp.Jobs), Jobs: matched})
+		return cli.PrintJSON(map[string]any{"total": len(resp.Jobs), "jobs": matched})
 	}
-
-	fmt.Printf("Ashby Jobs Report\n")
-	fmt.Printf("Found %d jobs; showing %d\n\n", len(resp.Jobs), len(matched))
+	fmt.Printf("Ashby Jobs Report\nFound %d jobs; showing %d\n\n", len(resp.Jobs), len(matched))
 	for i, s := range matched {
 		fmt.Printf("%d. %s\n", i+1, s.Title)
 		printSummary(s)
@@ -259,51 +177,38 @@ func runSearch(ctx context.Context, f searchFlags) error {
 // treatment: a bare "Location:" line when there's one, an itemized
 // "Locations:" list when secondaries exist.
 func printSummary(s jobSummaryJSON) {
-	switch {
-	case s.Department != "" && s.Team != "" && s.Team != s.Department:
-		fmt.Printf("Department: %s / %s\n", s.Department, s.Team)
-	case s.Department != "":
-		fmt.Printf("Department: %s\n", s.Department)
+	dept := s.Department
+	if dept != "" && s.Team != "" && s.Team != dept {
+		dept += " / " + s.Team
 	}
+	printFields("Department", dept)
 	if len(s.SecondaryLocations) > 0 {
 		fmt.Println("Locations:")
-		if s.Location != "" {
-			fmt.Printf("  - %s\n", s.Location)
+		for _, l := range append([]string{s.Location}, s.SecondaryLocations...) {
+			if l != "" {
+				fmt.Printf("  - %s\n", l)
+			}
 		}
-		for _, l := range s.SecondaryLocations {
-			fmt.Printf("  - %s\n", l)
-		}
-	} else if s.Location != "" {
-		fmt.Printf("Location: %s\n", s.Location)
+	} else {
+		printFields("Location", s.Location)
 	}
+	var wp string
 	// Some boards send null workplaceType/isRemote; skip the line rather
 	// than printing a made-up default.
 	if s.WorkplaceType != "" || (s.IsRemote != nil && *s.IsRemote) {
-		workplace := s.WorkplaceType
-		if workplace == "" {
-			workplace = "(unspecified)"
-		}
+		wp = cmp.Or(s.WorkplaceType, "(unspecified)")
 		if s.IsRemote != nil && *s.IsRemote {
-			workplace += " (remote)"
+			wp += " (remote)"
 		}
-		fmt.Printf("Workplace: %s\n", workplace)
 	}
+	printFields("Workplace", wp)
 	fmt.Printf("Posted: %s\n", s.PublishedAt)
-	if s.Compensation != "" {
-		fmt.Printf("Compensation: %s\n", s.Compensation)
-	}
-	fmt.Printf("URL: %s\n", s.URL)
-	if s.ID != "" {
-		fmt.Printf("ID: %s\n", s.ID)
-	}
+	printFields("Compensation", s.Compensation, "URL", s.URL, "ID", s.ID)
 }
 
-// getFlags carries the parsed "get" subcommand flags into runGet.
 type getFlags struct {
-	board   string
-	timeout time.Duration
-	jobID   string
-	format  string
+	board, jobID, format string
+	timeout              time.Duration
 }
 
 // runGet fetches the whole board (Ashby has no per-job endpoint) and prints
@@ -317,77 +222,55 @@ func runGet(ctx context.Context, f getFlags) error {
 		return err
 	}
 	for _, j := range resp.Jobs {
-		if j.ID.Value == f.jobID {
-			return printJob(&j, f.format)
+		if j.ID.Value != f.jobID {
+			continue
 		}
+		if f.format == "json" {
+			return cli.PrintJSON(&j)
+		}
+		s := summarize(&j)
+		fmt.Println(s.Title)
+		printSummary(s)
+		fmt.Printf("Employment: %s\nApply: %s\n", j.EmploymentType.Value, j.ApplyUrl.Value)
+		// Itemizes the tier/component detail beneath the one-line
+		// summary printSummary already showed. Jobs that publish no ranges send an
+		// empty tier list — print nothing rather than an empty header.
+		if j.Compensation.Set && len(j.Compensation.Value.CompensationTiers) > 0 {
+			fmt.Println("Compensation:")
+			for _, tier := range j.Compensation.Value.CompensationTiers {
+				fmt.Printf("  %s\n", tier.Title.Or("(unnamed tier)"))
+				for _, c := range tier.Components {
+					// The API's summary
+					// already carries the human-readable range and currency ("Estimated base
+					// salary $132K – $330K"), so it leads; compensationType and a non-NONE
+					// interval qualify it.
+					line := cmp.Or(c.Summary.Value, c.CompensationType.Value)
+					var quals []string
+					if c.CompensationType.Value != "" && c.CompensationType.Value != line {
+						quals = append(quals, c.CompensationType.Value)
+					}
+					if v, ok := c.Interval.Get(); ok && v != "NONE" {
+						quals = append(quals, v)
+					}
+					if len(quals) > 0 {
+						line += " (" + strings.Join(quals, ", ") + ")"
+					}
+					fmt.Printf("    - %s\n", line)
+				}
+			}
+		}
+		if desc := cmp.Or(cli.HTMLToText(j.DescriptionHtml.Or("")), j.DescriptionPlain.Value); desc != "" {
+			fmt.Printf("\nDescription:\n%s\n", desc)
+		}
+		return nil
 	}
 	return fmt.Errorf("job %q not found on board %q", f.jobID, f.board)
 }
 
-func printJob(j *ashby.JobPosting, format string) error {
-	if format == "json" {
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		return enc.Encode(j)
-	}
-
-	s := summarize(j)
-	fmt.Println(s.Title)
-	printSummary(s)
-	fmt.Printf("Employment: %s\n", j.EmploymentType.Value)
-	fmt.Printf("Apply: %s\n", j.ApplyUrl.Value)
-	if j.Compensation.Set {
-		printCompensation(j.Compensation.Value)
-	}
-
-	var desc string
-	if v, ok := j.DescriptionHtml.Get(); ok {
-		if text, err := html2text.FromString(v, html2text.Options{}); err == nil {
-			desc = text
+func printFields(pairs ...string) {
+	for i := 0; i+1 < len(pairs); i += 2 {
+		if pairs[i+1] != "" {
+			fmt.Printf("%s: %s\n", pairs[i], pairs[i+1])
 		}
 	}
-	desc = cmp.Or(desc, j.DescriptionPlain.Value)
-	if desc != "" {
-		fmt.Printf("\nDescription:\n%s\n", desc)
-	}
-	return nil
-}
-
-// printCompensation itemizes the tier/component detail beneath the one-line
-// summary printSummary already showed. Jobs that publish no ranges send an
-// empty tier list — print nothing rather than an empty header.
-func printCompensation(c ashby.Compensation) {
-	if len(c.CompensationTiers) == 0 {
-		return
-	}
-	fmt.Println("Compensation:")
-	for _, tier := range c.CompensationTiers {
-		title := "(unnamed tier)"
-		if v, ok := tier.Title.Get(); ok {
-			title = v
-		}
-		fmt.Printf("  %s\n", title)
-		for _, comp := range tier.Components {
-			fmt.Printf("    - %s\n", componentLine(comp))
-		}
-	}
-}
-
-// componentLine renders one compensation component. The API's summary
-// already carries the human-readable range and currency ("Estimated base
-// salary $132K – $330K"), so it leads; compensationType and a non-NONE
-// interval qualify it.
-func componentLine(c ashby.CompensationComponent) string {
-	line := cmp.Or(c.Summary.Value, c.CompensationType.Value)
-	var quals []string
-	if c.CompensationType.Value != "" && c.CompensationType.Value != line {
-		quals = append(quals, c.CompensationType.Value)
-	}
-	if v, ok := c.Interval.Get(); ok && v != "NONE" {
-		quals = append(quals, v)
-	}
-	if len(quals) > 0 {
-		return fmt.Sprintf("%s (%s)", line, strings.Join(quals, ", "))
-	}
-	return line
 }

@@ -1,10 +1,12 @@
 package meta
 
 import (
-	_ "embed"
+	"embed"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+
+	"github.com/amikai/openings-mcp/internal/provider/mockhttp"
 )
 
 const (
@@ -16,71 +18,47 @@ const (
 	mockFilteredOffice = "Singapore"
 )
 
-//go:embed testdata/jobs_rsp.json
-var mockJobsResponse []byte
-
-//go:embed testdata/jobs_filtered_rsp.json
-var mockFilteredJobsResponse []byte
-
-//go:embed testdata/job_detail_rsp.json
-var mockJobDetailResponse []byte
-
-//go:embed testdata/job_detail_notfound_rsp.json
-var mockJobDetailNotFoundResponse []byte
-
-//go:embed testdata/filters_rsp.json
-var mockFiltersResponse []byte
-
-//go:embed testdata/locations_rsp.json
-var mockLocationsResponse []byte
+//go:embed testdata/*.json
+var mockFS embed.FS
 
 // NewMockServer returns an httptest.Server that replays captured Meta
 // Careers GraphQL responses, dispatching on doc_id and variables and
 // enforcing the endpoint's presence-only lsd + header contract. The caller
 // owns the server and must Close it.
 func NewMockServer() *httptest.Server {
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
-		if err := r.ParseForm(); err != nil {
-			http.Error(w, "bad form", http.StatusBadRequest)
-			return
-		}
-		// The live endpoint 400s without these; keep the mock as strict.
-		if r.PostFormValue("lsd") == "" ||
-			r.Header.Get("X-FB-LSD") == "" ||
-			r.Header.Get("Origin") == "" ||
-			r.Header.Get("Referer") == "" ||
-			r.Header.Get("Sec-Fetch-Mode") != "cors" {
-			http.Error(w, "missing lsd or browser headers", http.StatusBadRequest)
-			return
-		}
-		variables := r.PostFormValue("variables")
-		var body []byte
-		switch r.PostFormValue("doc_id") {
-		case searchDocID:
-			if strings.Contains(variables, mockFilteredOffice) {
-				body = mockFilteredJobsResponse
-			} else {
-				body = mockJobsResponse
+	return mockhttp.Server(map[string]http.HandlerFunc{
+		"POST /graphql": func(w http.ResponseWriter, r *http.Request) {
+			// The live endpoint 400s without these; keep the mock as strict.
+			if r.ParseForm() != nil || r.PostFormValue("lsd") == "" || r.Header.Get("X-FB-LSD") == "" ||
+				r.Header.Get("Origin") == "" || r.Header.Get("Referer") == "" || r.Header.Get("Sec-Fetch-Mode") != "cors" {
+				http.Error(w, "missing lsd or browser headers", http.StatusBadRequest)
+				return
 			}
-		case detailDocID:
-			if strings.Contains(variables, MockJobID) {
-				body = mockJobDetailResponse
-			} else {
-				body = mockJobDetailNotFoundResponse
+			vars := r.PostFormValue("variables")
+			var file string
+			switch r.PostFormValue("doc_id") {
+			case searchDocID:
+				file = "jobs_rsp.json"
+				if strings.Contains(vars, mockFilteredOffice) {
+					file = "jobs_filtered_rsp.json"
+				}
+			case detailDocID:
+				file = "job_detail_notfound_rsp.json"
+				if strings.Contains(vars, MockJobID) {
+					file = "job_detail_rsp.json"
+				}
+			case filtersDocID:
+				file = "filters_rsp.json"
+			case locationsDocID:
+				file = "locations_rsp.json"
+			default:
+				http.Error(w, "unknown doc_id", http.StatusBadRequest)
+				return
 			}
-		case filtersDocID:
-			body = mockFiltersResponse
-		case locationsDocID:
-			body = mockLocationsResponse
-		default:
-			http.Error(w, "unknown doc_id", http.StatusBadRequest)
-			return
-		}
-		// The live endpoint labels JSON bodies as HTML with a quoted charset;
-		// replay that too so clients never grow a dependency on a sane value.
-		w.Header().Set("Content-Type", `text/html; charset="utf-8"`)
-		w.Write(body)
+			body, _ := mockFS.ReadFile("testdata/" + file)
+			// The live endpoint labels JSON bodies as HTML with a quoted charset;
+			// replay that too so clients never grow a dependency on a sane value.
+			mockhttp.Write(w, http.StatusOK, `text/html; charset="utf-8"`, body)
+		},
 	})
-	return httptest.NewServer(mux)
 }

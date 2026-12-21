@@ -5,69 +5,11 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/jaytaylor/html2text"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
-
 	"github.com/amikai/openings-mcp/internal/provider/amazon"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-var amazonSearchInputRawSchema = []byte(`{
-	"type": "object",
-	"properties": {
-		"keyword": {
-			"type": "string",
-			"description": "Free-text search across Amazon job titles and descriptions.",
-			"minLength": 1
-		},
-		"country": {
-			"type": "string",
-			"description": "ISO 3166-1 alpha-3 country code, e.g. TWN, USA, GBR.",
-			"pattern": "^[A-Z]{3}$"
-		},
-		"city": {
-			"type": "string",
-			"description": "Normalized city name, e.g. Taipei City or Seattle.",
-			"minLength": 1
-		},
-		"job_category": {
-			"type": "string",
-			"description": "Amazon job category display name, e.g. Software Development.",
-			"minLength": 1
-		},
-		"business_category": {
-			"type": "string",
-			"description": "Amazon business-category slug, e.g. aws or alexa-and-amazon-devices.",
-			"minLength": 1
-		},
-		"schedule_type": {
-			"type": "string",
-			"description": "Schedule type display value, e.g. Full-Time.",
-			"minLength": 1
-		},
-		"sort": {
-			"type": "string",
-			"description": "Result order: relevance or newest first. Defaults to relevant.",
-			"enum": ["relevant", "recent"],
-			"default": "relevant"
-		},
-		"offset": {
-			"type": "integer",
-			"description": "Zero-based result offset.",
-			"minimum": 0,
-			"default": 0
-		},
-		"limit": {
-			"type": "integer",
-			"description": "Page size.",
-			"minimum": 1,
-			"maximum": 100,
-			"default": 10
-		}
-	},
-	"additionalProperties": false
-}`)
-
-var amazonSearchInputSchema = mustSchema(amazonSearchInputRawSchema)
+var amazonSearchInputSchema = mustSchema([]byte(`{"type":"object","properties":{"keyword":{"type":"string","description":"Free-text search across Amazon job titles and descriptions.","minLength":1},"country":{"type":"string","description":"ISO 3166-1 alpha-3 country code, e.g. TWN, USA, GBR.","pattern":"^[A-Z]{3}$"},"city":{"type":"string","description":"Normalized city name, e.g. Taipei City or Seattle.","minLength":1},"job_category":{"type":"string","description":"Amazon job category display name, e.g. Software Development.","minLength":1},"business_category":{"type":"string","description":"Amazon business-category slug, e.g. aws or alexa-and-amazon-devices.","minLength":1},"schedule_type":{"type":"string","description":"Schedule type display value, e.g. Full-Time.","minLength":1},"sort":{"type":"string","description":"Result order: relevance or newest first. Defaults to relevant.","enum":["relevant","recent"],"default":"relevant"},"offset":{"type":"integer","description":"Zero-based result offset.","minimum":0,"default":0},"limit":{"type":"integer","description":"Page size.","minimum":1,"maximum":100,"default":10}},"additionalProperties":false}`))
 
 type amazonSearchInput struct {
 	Keyword          string `json:"keyword,omitempty"`
@@ -127,18 +69,12 @@ type amazonDetailOutput struct {
 }
 
 func amazonMCPToSearchRequest(input *amazonSearchInput) (*amazon.SearchRequest, error) {
-	if input.Country != "" {
-		if !amazonIsISO3(input.Country) {
-			return nil, fmt.Errorf("invalid country %q: expected an uppercase ISO-3 code", input.Country)
-		}
+	if input.Country != "" && (len(input.Country) != 3 || strings.ContainsFunc(input.Country, func(r rune) bool { return r < 'A' || r > 'Z' })) {
+		return nil, fmt.Errorf("invalid country %q: expected an uppercase ISO-3 code", input.Country)
 	}
-
 	sort := amazon.SearchJobsSortRelevant
-	if input.Sort != "" {
-		sort = amazon.SearchJobsSort(input.Sort)
-		if err := sort.Validate(); err != nil {
-			return nil, fmt.Errorf("invalid sort %q: %w", input.Sort, err)
-		}
+	if err := validateOptEnum(input.Sort, "sort", func(v amazon.SearchJobsSort) { sort = v }); err != nil {
+		return nil, err
 	}
 	return &amazon.SearchRequest{
 		Query:              input.Keyword,
@@ -153,18 +89,6 @@ func amazonMCPToSearchRequest(input *amazonSearchInput) (*amazon.SearchRequest, 
 	}, nil
 }
 
-func amazonIsISO3(value string) bool {
-	if len(value) != 3 || strings.ToUpper(value) != value {
-		return false
-	}
-	for _, r := range value {
-		if r < 'A' || r > 'Z' {
-			return false
-		}
-	}
-	return true
-}
-
 func amazonSingleFilter(value string) []string {
 	if value == "" {
 		return []string{}
@@ -173,29 +97,27 @@ func amazonSingleFilter(value string) []string {
 }
 
 func amazonHTTPToMCPResponse(result *amazon.SearchResult, offset int) *amazonSearchOutput {
-	output := &amazonSearchOutput{
+	return &amazonSearchOutput{
 		Total:  result.Total,
 		Offset: offset,
-		Data:   make([]amazonJobSummary, 0, len(result.Jobs)),
+		Data: mapSlice(result.Jobs, func(job amazon.Job) amazonJobSummary {
+			return amazonJobSummary{
+				ID:                 job.IDIcims,
+				URL:                amazon.JobURL(job.JobPath),
+				Title:              job.Title,
+				Location:           job.Location,
+				NormalizedLocation: job.NormalizedLocation,
+				CountryCode:        job.CountryCode,
+				CompanyName:        job.CompanyName,
+				JobCategory:        job.JobCategory,
+				BusinessCategory:   job.BusinessCategory,
+				ScheduleType:       job.JobScheduleType,
+				PostedDate:         job.PostedDate,
+				UpdatedTime:        job.UpdatedTime,
+				Description:        job.DescriptionShort,
+			}
+		}),
 	}
-	for _, job := range result.Jobs {
-		output.Data = append(output.Data, amazonJobSummary{
-			ID:                 job.IDIcims,
-			URL:                amazon.JobURL(job.JobPath),
-			Title:              job.Title,
-			Location:           job.Location,
-			NormalizedLocation: job.NormalizedLocation,
-			CountryCode:        job.CountryCode,
-			CompanyName:        job.CompanyName,
-			JobCategory:        job.JobCategory,
-			BusinessCategory:   job.BusinessCategory,
-			ScheduleType:       job.JobScheduleType,
-			PostedDate:         job.PostedDate,
-			UpdatedTime:        job.UpdatedTime,
-			Description:        job.DescriptionShort,
-		})
-	}
-	return output
 }
 
 func amazonHTTPToMCPDetail(job *amazon.Job) *amazonDetailOutput {
@@ -213,48 +135,28 @@ func amazonHTTPToMCPDetail(job *amazon.Job) *amazonDetailOutput {
 		ScheduleType:            job.JobScheduleType,
 		PostedDate:              job.PostedDate,
 		UpdatedTime:             job.UpdatedTime,
-		Description:             amazonHTMLToText(job.Description),
-		BasicQualifications:     amazonHTMLToText(job.BasicQualifications),
-		PreferredQualifications: amazonHTMLToText(job.PreferredQualifications),
+		Description:             htmlToText(job.Description),
+		BasicQualifications:     htmlToText(job.BasicQualifications),
+		PreferredQualifications: htmlToText(job.PreferredQualifications),
 	}
-}
-
-func amazonHTMLToText(value string) string {
-	text, err := html2text.FromString(value, html2text.Options{})
-	if err != nil {
-		return value
-	}
-	return text
 }
 
 // RegisterAmazon registers the Amazon Jobs search and detail tools.
 func RegisterAmazon(server *mcp.Server, client *amazon.Client) {
-	mcp.AddTool(server, &mcp.Tool{
-		Name:        "amazon_search_jobs",
-		Description: "Search official job postings on Amazon Jobs.",
-		Annotations: &mcp.ToolAnnotations{Title: "Search Amazon jobs", ReadOnlyHint: true},
-		InputSchema: amazonSearchInputSchema,
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, input *amazonSearchInput) (*mcp.CallToolResult, *amazonSearchOutput, error) {
-		request, err := amazonMCPToSearchRequest(input)
-		if err != nil {
-			return errorResult(err), nil, nil
-		}
-		result, err := client.Search(ctx, *request)
-		if err != nil {
-			return errorResult(err), nil, nil
-		}
-		return nil, amazonHTTPToMCPResponse(result, request.Offset), nil
-	})
-
-	mcp.AddTool(server, &mcp.Tool{
-		Name:        "amazon_get_job_detail",
-		Description: "Get the full description and qualifications for a job from amazon_search_jobs.",
-		Annotations: &mcp.ToolAnnotations{Title: "Get Amazon job details", ReadOnlyHint: true},
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, input *amazonDetailInput) (*mcp.CallToolResult, *amazonDetailOutput, error) {
-		job, err := client.JobDetail(ctx, input.JobID)
-		if err != nil {
-			return errorResult(err), nil, nil
-		}
-		return nil, amazonHTTPToMCPDetail(job), nil
-	})
+	addReadTool(server, "amazon_search_jobs", "Search Amazon jobs",
+		"Search official job postings on Amazon Jobs.", amazonSearchInputSchema,
+		func(ctx context.Context, input *amazonSearchInput) (*amazonSearchOutput, error) {
+			request, err := amazonMCPToSearchRequest(input)
+			if err != nil {
+				return nil, err
+			}
+			result, err := client.Search(ctx, *request)
+			if err != nil {
+				return nil, err
+			}
+			return amazonHTTPToMCPResponse(result, request.Offset), nil
+		})
+	addMappedReadTool(server, "amazon_get_job_detail", "Get Amazon job details",
+		"Get the full description and qualifications for a job from amazon_search_jobs.", nil,
+		func(in *amazonDetailInput) (string, error) { return in.JobID, nil }, client.JobDetail, amazonHTTPToMCPDetail)
 }

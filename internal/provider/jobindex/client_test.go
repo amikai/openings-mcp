@@ -8,154 +8,94 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestJobsPreservesUpstreamKeys(t *testing.T) {
+func TestJobindex(t *testing.T) {
 	srv := NewMockServer()
 	t.Cleanup(srv.Close)
-	c := NewClient(srv.URL, srv.Client())
+	c, ctx := NewClient(srv.URL, srv.Client()), t.Context()
 
-	got, err := c.Jobs(t.Context(), &JobsRequest{Keyword: "backend", Page: 1})
+	got, err := c.Jobs(ctx, &JobsRequest{Keyword: "backend", Page: 1})
 	require.NoError(t, err)
-	require.NotEmpty(t, got.Results)
-	assert.Greater(t, got.Hitcount, 0)
-	assert.Equal(t, 1, got.Page)
+	require.Len(t, got.Results, 5)
+	assert.Equal(t, []int{70, 1}, []int{got.Hitcount, got.Page})
 	// total_pages comes from Stash, not a local fallback.
-	assert.Greater(t, got.TotalPages, 0)
-
+	assert.Positive(t, got.TotalPages)
 	first := got.Results[0]
-	// Upstream names, not renamed card schema.
-	assert.Equal(t, "h1683131", first["tid"])
-	assert.Equal(t, "Senior Backend Engineer", first["headline"])
-	assert.Equal(t, "Aarhus N", first["area"])
-	assert.Equal(t, "2026-07-15", first["posted_at"])
-	assert.Equal(t, true, first["apply_deadline_asap"])
-	assert.Equal(t, "2026-08-12", first["expired_at"])
-	_, hasFirst := first["firstdate"]
-	_, hasLast := first["lastdate"]
-	assert.False(t, hasFirst)
-	assert.False(t, hasLast)
-	// Single apply/open URL only (no tracking /c?t=, no share_url twin).
-	assert.Equal(t, "https://www.jobindex.dk/vis-job/h1683131", first["url"])
-	_, hasShare := first["share_url"]
-	assert.False(t, hasShare)
+	// Upstream names, not a renamed card schema; single apply/open URL only (no
+	// tracking /c?t=, no share_url twin), and no card HTML.
+	for k, want := range map[string]any{
+		"tid":                 "h1683131",
+		"headline":            "Senior Backend Engineer",
+		"area":                "Aarhus N",
+		"posted_at":           "2026-07-15",
+		"apply_deadline_asap": true,
+		"expired_at":          "2026-08-12",
+		"url":                 "https://www.jobindex.dk/vis-job/h1683131",
+		"company":             map[string]any{"name": "Whiteaway Group"},
+	} {
+		assert.Equal(t, want, first[k])
+	}
+	for _, absent := range []string{"firstdate", "lastdate", "share_url", "html"} {
+		assert.NotContains(t, first, absent)
+	}
 
-	company, ok := first["company"].(map[string]any)
-	require.True(t, ok)
-	assert.Equal(t, "Whiteaway Group", company["name"])
-	assert.NotContains(t, company, "homeurl")
-
-	// Card HTML must not be present.
-	_, hasHTML := first["html"]
-	assert.False(t, hasHTML)
-}
-
-func TestJobsFiltered(t *testing.T) {
-	srv := NewMockServer()
-	t.Cleanup(srv.Close)
-	c := NewClient(srv.URL, srv.Client())
-
-	got, err := c.Jobs(t.Context(), &JobsRequest{
-		Keyword:    "python",
-		JobAgeDays: 7,
-		Sort:       SortDate,
-	})
+	filtered, err := c.Jobs(ctx, &JobsRequest{Keyword: "python", JobAgeDays: 7, Sort: SortDate})
 	require.NoError(t, err)
-	require.NotEmpty(t, got.Results)
-	assert.Equal(t, "h1675903", got.Results[0]["tid"])
-}
+	require.NotEmpty(t, filtered.Results)
+	assert.Equal(t, "h1675903", filtered.Results[0]["tid"])
 
-func TestJobsAreaPath(t *testing.T) {
-	srv := NewMockServer()
-	t.Cleanup(srv.Close)
-	c := NewClient(srv.URL, srv.Client())
-
-	got, err := c.Jobs(t.Context(), &JobsRequest{
-		Keyword: "backend",
-		Area:    "storkoebenhavn",
-	})
+	areaRes, err := c.Jobs(ctx, &JobsRequest{Keyword: "backend", Area: "storkoebenhavn"})
 	require.NoError(t, err)
-	require.NotEmpty(t, got.Results)
-}
+	require.NotEmpty(t, areaRes.Results)
 
-func TestJobDetail(t *testing.T) {
-	srv := NewMockServer()
-	t.Cleanup(srv.Close)
-	c := NewClient(srv.URL, srv.Client())
+	_, err = NewClient("https://example.invalid", http.DefaultClient).Jobs(ctx, &JobsRequest{Sort: "nope"})
+	require.ErrorContains(t, err, "invalid sort")
 
-	got, err := c.JobDetail(t.Context(), "h1683131")
+	d, err := c.JobDetail(ctx, "h1683131")
 	require.NoError(t, err)
-	assert.Equal(t, "h1683131", got.Tid)
-	assert.Equal(t, "Senior Backend Engineer", got.Headline)
-	require.NotNil(t, got.Company)
-	assert.Equal(t, "Whiteaway Group", got.Company["name"])
-	assert.Equal(t, "Aarhus N", got.Area)
-	assert.Equal(t, "2026-07-15", got.PostedAt)
-	assert.Contains(t, got.Description, "Whiteaway Group")
-	// Prefer "Se jobbet" deep link as the single apply/open URL.
-	assert.Equal(t, "https://career.whiteawaygroup.com/ad/senior-backend-engineer/t0ta4w/en", got.URL)
-	assert.NotContains(t, got.Company, "homeurl")
-	// Must not invent ASAP when the HTML page has no deadline label.
-	assert.Empty(t, got.ApplyDeadline)
-}
+	// Prefer the "Se jobbet" deep link as the single apply/open URL. No ASAP
+	// deadline may be invented when the HTML page has no deadline label.
+	assert.Equal(t, &JobDetail{
+		Tid:            "h1683131",
+		Headline:       "Senior Backend Engineer",
+		Company:        map[string]any{"name": "Whiteaway Group"},
+		Area:           "Aarhus N",
+		PostedAt:       "2026-07-15",
+		URL:            "https://career.whiteawaygroup.com/ad/senior-backend-engineer/t0ta4w/en",
+		Description:    d.Description,
+		EmploymentType: d.EmploymentType,
+		Hours:          d.Hours,
+	}, d)
+	assert.Contains(t, d.Description, "Whiteaway Group")
 
-func TestJobDetailFromURL(t *testing.T) {
-	srv := NewMockServer()
-	t.Cleanup(srv.Close)
-	c := NewClient(srv.URL, srv.Client())
-
-	got, err := c.JobDetail(t.Context(), "https://www.jobindex.dk/vis-job/h1683131")
+	fromURL, err := c.JobDetail(ctx, "https://www.jobindex.dk/vis-job/h1683131")
 	require.NoError(t, err)
-	assert.Equal(t, "h1683131", got.Tid)
-}
+	assert.Equal(t, "h1683131", fromURL.Tid)
 
-func TestJobDetailRobot(t *testing.T) {
-	srv := NewMockServer()
-	t.Cleanup(srv.Close)
-	c := NewClient(srv.URL, srv.Client())
-
-	got, err := c.JobDetail(t.Context(), "r13911770")
+	robot, err := c.JobDetail(ctx, "r13911770")
 	require.NoError(t, err)
-	assert.Equal(t, "r13911770", got.Tid)
-	assert.Equal(t, "Senior Software Developer", got.Headline)
-	require.NotNil(t, got.Company)
-	assert.NotEmpty(t, got.Company["name"])
-	assert.Equal(t, "København", got.Area)
-	assert.NotEmpty(t, got.Description)
-	assert.NotEmpty(t, got.URL)
-	assert.NotContains(t, got.Company, "homeurl")
-}
+	assert.Equal(t, []string{"r13911770", "Senior Software Developer", "København"}, []string{robot.Tid, robot.Headline, robot.Area})
+	assert.NotEmpty(t, robot.Company["name"])
+	assert.NotContains(t, robot.Company, "homeurl")
+	assert.NotEmpty(t, robot.Description)
+	assert.NotEmpty(t, robot.URL)
 
-func TestJobDetailRobotNoCompanyLink(t *testing.T) {
-	srv := NewMockServer()
-	t.Cleanup(srv.Close)
-	c := NewClient(srv.URL, srv.Client())
-
-	got, err := c.JobDetail(t.Context(), "r13913566")
+	nolink, err := c.JobDetail(ctx, "r13913566")
 	require.NoError(t, err)
-	require.NotNil(t, got.Company)
 	// Plain-text company (employer has no Jobindex profile): name only, no homeurl.
-	assert.Equal(t, "ClinicDrive ApS", got.Company["name"])
-	assert.NotContains(t, got.Company, "homeurl")
-}
+	assert.Equal(t, map[string]any{"name": "ClinicDrive ApS"}, nolink.Company)
 
-func TestJobDetailEmptyID(t *testing.T) {
-	c := NewClient("https://example.invalid", http.DefaultClient)
-	_, err := c.JobDetail(t.Context(), "")
+	_, err = NewClient("https://example.invalid", http.DefaultClient).JobDetail(ctx, "")
 	assert.Error(t, err)
-}
+	_, err = c.JobDetail(ctx, "missing999")
+	require.ErrorContains(t, err, "not found")
 
-func TestJobDetailNotFound(t *testing.T) {
-	srv := NewMockServer()
-	t.Cleanup(srv.Close)
-	c := NewClient(srv.URL, srv.Client())
-
-	_, err := c.JobDetail(t.Context(), "missing999")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "not found")
-}
-
-func TestInvalidSort(t *testing.T) {
-	c := NewClient("https://example.invalid", http.DefaultClient)
-	_, err := c.Jobs(t.Context(), &JobsRequest{Sort: "nope"})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "invalid sort")
+	_, err = parseSearchHTML([]byte("<html><body>no stash</body></html>"), 1)
+	require.ErrorContains(t, err, "Stash")
+	for in, want := range map[string]string{
+		"https://www.jobindex.dk/vis-job/h1683131":         "h1683131",
+		"https://www.jobindex.dk/jobannonce/r13911770?x=1": "r13911770",
+		"https://example.com/other":                        "",
+	} {
+		assert.Equal(t, want, tidFromURL(in))
+	}
 }

@@ -4,23 +4,11 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/stretchr/testify/assert"
-
 	"github.com/amikai/openings-mcp/internal/provider/amazon"
+	"github.com/stretchr/testify/assert"
 )
 
-func TestSearchOptionsRequest(t *testing.T) {
-	options := searchOptions{
-		keyword:            "software engineer",
-		countries:          []string{"TWN"},
-		cities:             []string{"Taipei City"},
-		jobCategories:      []string{"Software Development"},
-		businessCategories: []string{"alexa-and-amazon-devices"},
-		scheduleTypes:      []string{"Full-Time"},
-		sort:               "recent",
-		offset:             20,
-		limit:              10,
-	}
+func TestSearchSummarizeAndHTML(t *testing.T) {
 	assert.Equal(t, amazon.SearchRequest{
 		Query:              "software engineer",
 		Countries:          []string{"TWN"},
@@ -31,10 +19,18 @@ func TestSearchOptionsRequest(t *testing.T) {
 		Sort:               amazon.SearchJobsSortRecent,
 		Offset:             20,
 		Limit:              10,
-	}, options.request())
-}
+	}, searchOptions{
+		keyword:            "software engineer",
+		countries:          []string{"TWN"},
+		cities:             []string{"Taipei City"},
+		jobCategories:      []string{"Software Development"},
+		businessCategories: []string{"alexa-and-amazon-devices"},
+		scheduleTypes:      []string{"Full-Time"},
+		sort:               "recent",
+		offset:             20,
+		limit:              10,
+	}.request())
 
-func TestSummarize(t *testing.T) {
 	applyURL, err := url.Parse("https://account.amazon.com/jobs/3164253/apply")
 	assert.NoError(t, err)
 	job := amazon.Job{
@@ -54,18 +50,20 @@ func TestSummarize(t *testing.T) {
 		Description:        "Build<br/>wireless products.",
 		URLNextStep:        *applyURL,
 	}
-
 	summary := summarize(job)
-	assert.Equal(t, "3164253", summary.ID)
-	assert.Equal(t, "https://www.amazon.jobs/en/jobs/3164253/software-dev-engineer-eero", summary.URL)
-	assert.Equal(t, "Build wireless products.", summary.Description)
+	assert.Equal(t, []string{
+		"3164253",
+		"https://www.amazon.jobs/en/jobs/3164253/software-dev-engineer-eero",
+		"Build wireless products.",
+	}, []string{
+		summary.ID,
+		summary.URL,
+		summary.Description,
+	})
 
 	detail := toDetail(job)
 	assert.Equal(t, "https://account.amazon.com/jobs/3164253/apply", detail.ApplyURL)
 	assert.Contains(t, detail.Description, "Build")
 	assert.NotContains(t, detail.Description, "<br")
-}
-
-func TestRenderHTML(t *testing.T) {
 	assert.Equal(t, "one\ntwo", renderHTML("one<br/>two"))
 }

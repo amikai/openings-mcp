@@ -4,6 +4,8 @@ import (
 	_ "embed"
 	"net/http"
 	"net/http/httptest"
+
+	"github.com/amikai/openings-mcp/internal/provider/mockhttp"
 )
 
 //go:embed testdata/full_stack_rsp.xml
@@ -18,8 +20,7 @@ var mockBackEndRsp []byte
 // emptyFeed is served for every category not backed by a captured fixture,
 // so [Client.AllJobs] can be exercised against the mock server without
 // shipping a real capture for all 10 feeds.
-const emptyFeed = `<?xml version="1.0" encoding="UTF-8"?>
-<rss version="2.0" xmlns:media="http://search.yahoo.com/mrss"><channel><title>empty</title></channel></rss>`
+const emptyFeed = `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:media="http://search.yahoo.com/mrss"><channel><title>empty</title></channel></rss>`
 
 // NewMockServer returns an httptest.Server that mimics We Work Remotely's
 // RSS feeds with canned fixture responses, so tests never hit the real
@@ -32,21 +33,13 @@ func NewMockServer() *httptest.Server {
 		"remote-design-jobs":                 mockDesignRsp,
 		"remote-back-end-programming-jobs":   mockBackEndRsp,
 	}
-
-	mux := http.NewServeMux()
+	routes := make(map[string]http.HandlerFunc, len(Categories))
 	for _, cat := range Categories {
-		body, ok := fixtures[cat.Slug]
-		if !ok {
+		body := fixtures[cat.Slug]
+		if body == nil {
 			body = []byte(emptyFeed)
 		}
-		mux.HandleFunc("/categories/"+cat.Slug+".rss", serveRSS(body))
+		routes["/categories/"+cat.Slug+".rss"] = mockhttp.Static("application/rss+xml; charset=UTF-8", body)
 	}
-	return httptest.NewServer(mux)
-}
-
-func serveRSS(body []byte) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/rss+xml; charset=UTF-8")
-		w.Write(body)
-	}
+	return mockhttp.Server(routes)
 }

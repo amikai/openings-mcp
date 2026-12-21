@@ -1,22 +1,51 @@
 package herp
 
 import (
-	_ "embed"
-	"errors"
-	"fmt"
-	"regexp"
-	"slices"
-	"strings"
+	"embed"
+	"net/http"
+	"net/http/httptest"
 
-	"github.com/goccy/go-yaml"
+	"github.com/amikai/openings-mcp/internal/provider/mockhttp"
+	"github.com/amikai/openings-mcp/internal/provider/roster"
+)
+
+const (
+	// MockSlug is the live company whose board is captured in
+	// testdata/company_rsp.json. It was picked for its field spread: full-remote,
+	// hybrid, and remote-less postings; two prefectures; postings with and
+	// without a city; and several job-role parents.
+	MockSlug = "notainc"
+	// MockSparseSlug is the company captured in testdata/company_sparse_rsp.json,
+	// which carries a posting with no structured location, no free-text location,
+	// and no remote type. It is deliberately absent from companies.yaml so ATS
+	// tests can also exercise a URL-resolved company outside the curated roster.
+	MockSparseSlug = "resmahr"
+	// MockMediaOptOutSlug is the company captured in
+	// testdata/company_media_optout_rsp.json, whose
+	// companyIsApplicationEnabled is false: its HERP Career media pages render
+	// without an apply action even though its postings are open and its HERP
+	// Hire career pages still accept applications.
+	MockMediaOptOutSlug = "unifa"
+	// MockOutsideFounderSlug is the company captured in
+	// testdata/company_outside_founder_rsp.json. One of its directors carries
+	// isFounder for a previous company with isInside false, which is the shape
+	// that makes a naive founder check misattribute the founding.
+	MockOutsideFounderSlug = "kaminashi"
+	// MockUnknownSlug is a slug the mock server 404s, replaying the upstream's
+	// message-less error body.
+	MockUnknownSlug = "this-company-does-not-exist-xyz"
 )
 
 //go:embed companies.yaml
 var companiesYAML []byte
 
-// slugRE matches a HERP Career company slug, the single path segment in
-// herp.careers/careers/companies/{slug}.
-var slugRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
+//go:embed testdata/*.json
+var mockFS embed.FS
+
+func fixture(name string) []byte {
+	b, _ := mockFS.ReadFile("testdata/" + name)
+	return b
+}
 
 // Company is a confirmed organization listed on HERP Career. Slug is the
 // path segment in herp.careers/careers/companies/{slug} and the provider's
@@ -29,67 +58,33 @@ type Company struct {
 	Slug string `yaml:"slug" json:"slug"`
 }
 
-// CareersURL returns the company's human-facing HERP Career board.
-func (c Company) CareersURL() string {
-	return "https://herp.careers/careers/companies/" + c.Slug
-}
+func (c Company) CareersURL() string { return "https://herp.careers/careers/companies/" + c.Slug }
 
-// Companies holds every confirmed HERP Career company, sorted by company name.
-var Companies = mustLoadCompanies()
+var (
+	Companies = roster.MustLoadWith("herp", companiesYAML, roster.Spec[Company]{
+		Name:       func(c Company) string { return c.Name },
+		Key:        func(c Company) string { return c.Slug },
+		KeyLabel:   "slug",
+		UniqueName: true,
+		Validate:   func(c *Company) error { return roster.ValidateSlug(c.Name, c.Slug) },
+	})
+	CompaniesBySlug = roster.Index(Companies, func(c Company) string { return c.Slug })
+)
 
-// CompaniesBySlug looks up a confirmed company by lowercase slug.
-var CompaniesBySlug = buildSlugIndex(Companies)
-
-func mustLoadCompanies() []Company {
-	cs, err := loadCompanies(companiesYAML)
-	if err != nil {
-		panic(fmt.Sprintf("herp: load companies.yaml: %v", err))
-	}
-	return cs
-}
-
-func loadCompanies(data []byte) ([]Company, error) {
-	var cs []Company
-	if err := yaml.Unmarshal(data, &cs); err != nil {
-		return nil, fmt.Errorf("parse yaml: %w", err)
-	}
-
-	slugs := make(map[string]string, len(cs))
-	names := make(map[string]bool, len(cs))
-	for _, c := range cs {
-		if err := validateCompany(c); err != nil {
-			return nil, err
-		}
-		if prev, ok := slugs[c.Slug]; ok {
-			return nil, fmt.Errorf("duplicate slug %q for %q and %q", c.Slug, prev, c.Name)
-		}
-		if names[strings.ToLower(c.Name)] {
-			return nil, fmt.Errorf("duplicate company name %q", c.Name)
-		}
-		slugs[c.Slug] = c.Name
-		names[strings.ToLower(c.Name)] = true
-	}
-
-	slices.SortFunc(cs, func(a, b Company) int { return strings.Compare(a.Name, b.Name) })
-	return cs, nil
-}
-
-func validateCompany(c Company) error {
-	switch {
-	case strings.TrimSpace(c.Name) == "":
-		return errors.New("company name is required")
-	case c.Slug == "":
-		return fmt.Errorf("company %q: slug is required", c.Name)
-	case !slugRE.MatchString(c.Slug):
-		return fmt.Errorf("company %q: invalid slug %q", c.Name, c.Slug)
-	}
-	return nil
-}
-
-func buildSlugIndex(cs []Company) map[string]Company {
-	m := make(map[string]Company, len(cs))
-	for _, c := range cs {
-		m[c.Slug] = c
-	}
-	return m
+// NewMockServer returns a fixture-replaying HERP Career API. The caller owns
+// the server and must close it.
+func NewMockServer() *httptest.Server {
+	j := func(f string) http.HandlerFunc { return mockhttp.JSONUTF8(fixture(f)) }
+	return mockhttp.Server(map[string]http.HandlerFunc{
+		"/careers/api/v1/companies/" + MockSlug:               j("company_rsp.json"),
+		"/careers/api/v1/companies/" + MockSparseSlug:         j("company_sparse_rsp.json"),
+		"/careers/api/v1/companies/" + MockMediaOptOutSlug:    j("company_media_optout_rsp.json"),
+		"/careers/api/v1/companies/" + MockOutsideFounderSlug: j("company_outside_founder_rsp.json"),
+		"/careers/api/v1/jobs":                                j("jobs_rsp.json"),
+		"/careers/api/v1/companies/": mockhttp.JSONUTF8Status(
+			http.StatusNotFound,
+			fixture("company_not_found_rsp.json"),
+		),
+		"/": mockhttp.Status(http.StatusNotFound),
+	})
 }

@@ -3,10 +3,8 @@ package rippling
 import (
 	_ "embed"
 	"fmt"
-	"slices"
-	"strings"
 
-	"github.com/goccy/go-yaml"
+	"github.com/amikai/openings-mcp/internal/provider/roster"
 )
 
 //go:embed companies.yaml
@@ -25,39 +23,17 @@ type Company struct {
 	BoardSlug string `yaml:"board_slug" json:"board_slug"`
 }
 
-// careersURLTpl formats a Rippling job board page URL (e.g. "https://ats.rippling.com/pythian/jobs").
-const careersURLTpl = "https://ats.rippling.com/%s/jobs"
-
 // CareersURL returns the company's human-facing job board page, e.g.
 // https://ats.rippling.com/pythian/jobs. API calls instead pass BoardSlug
 // directly as the board_slug parameter.
 func (c Company) CareersURL() string {
-	return fmt.Sprintf(careersURLTpl, c.BoardSlug)
+	return fmt.Sprintf("https://ats.rippling.com/%s/jobs", c.BoardSlug)
 }
 
-// Companies holds every confirmed Rippling board, sorted by company name.
-var Companies = mustLoadCompanies()
-
-// CompaniesByBoardSlug looks up a confirmed company by board slug. Keys are
-// lowercased, so callers must lowercase their input before indexing.
-var CompaniesByBoardSlug = buildBoardSlugIndex(Companies)
-
-// mustLoadCompanies parses the embedded companies.yaml. A parse failure is a
-// build-time bug in a file this package owns, not a runtime condition to
-// recover from.
-func mustLoadCompanies() []Company {
-	var cs []Company
-	if err := yaml.Unmarshal(companiesYAML, &cs); err != nil {
-		panic(fmt.Sprintf("rippling: parse companies.yaml: %v", err))
-	}
-	slices.SortFunc(cs, func(a, b Company) int { return strings.Compare(a.Name, b.Name) })
-	return cs
-}
-
-func buildBoardSlugIndex(cs []Company) map[string]Company {
-	m := make(map[string]Company, len(cs))
-	for _, c := range cs {
-		m[strings.ToLower(c.BoardSlug)] = c
-	}
-	return m
-}
+var (
+	// Companies holds every confirmed Rippling board, sorted by company name.
+	Companies = roster.MustLoad("rippling", companiesYAML, func(c Company) string { return c.Name })
+	// CompaniesByBoardSlug looks up a confirmed company by board slug. Keys are
+	// lowercased, so callers must lowercase their input before indexing.
+	CompaniesByBoardSlug = roster.Index(Companies, func(c Company) string { return c.BoardSlug })
+)

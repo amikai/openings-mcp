@@ -1,211 +1,94 @@
 package openingsmcp
 
 import (
-	"encoding/json"
 	"testing"
 
+	"github.com/amikai/openings-mcp/internal/provider/meta"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/amikai/openings-mcp/internal/provider/meta"
-)
-
-const (
-	metaTestServerName = "test"
-	metaTestClientName = "test-client"
-	metaTestJobIDKey   = "job_id"
-	metaTestJobTitle   = "Instagram Product Designer, Brand-in-Product"
 )
 
 func testMetaMCPClientServer(t *testing.T) *mcp.ClientSession {
 	t.Helper()
-	server := mcp.NewServer(&mcp.Implementation{Name: metaTestServerName, Version: "v0"}, nil)
 	mock := meta.NewMockServer()
 	t.Cleanup(mock.Close)
-	RegisterMeta(server, meta.NewClient(mock.URL, mock.Client()))
-
-	serverTransport, clientTransport := mcp.NewInMemoryTransports()
-	serverSession, err := server.Connect(t.Context(), serverTransport, nil)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = serverSession.Close() })
-
-	mcpClient := mcp.NewClient(&mcp.Implementation{Name: metaTestClientName, Version: "v0"}, nil)
-	clientSession, err := mcpClient.Connect(t.Context(), clientTransport, nil)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = clientSession.Close() })
-	return clientSession
+	return newTestMCPClient(t, func(s *mcp.Server) {
+		RegisterMeta(s, meta.NewClient(mock.URL, mock.Client()))
+	})
 }
 
 func TestRegisterMeta(t *testing.T) {
-	server := mcp.NewServer(&mcp.Implementation{Name: metaTestServerName, Version: "v0"}, nil)
-	RegisterMeta(server, meta.NewClient("https://www.metacareers.com", nil))
-	assertTools(t, server, metaSearchToolName, metaDetailToolName, metaFiltersToolName)
+	assertRegisteredTools(t, func(s *mcp.Server) {
+		RegisterMeta(s, meta.NewClient("https://www.metacareers.com", nil))
+	}, metaSearchToolName, metaDetailToolName, metaFiltersToolName)
 }
 
 func TestMetaGetSearchFiltersE2E(t *testing.T) {
-	client := testMetaMCPClientServer(t)
-	result, err := client.CallTool(t.Context(), &mcp.CallToolParams{
-		Name:      metaFiltersToolName,
-		Arguments: make(map[string]any),
-	})
-	require.NoError(t, err)
-	require.False(t, result.IsError)
-
-	data, err := json.Marshal(result.StructuredContent)
-	require.NoError(t, err)
-	var output metaFiltersOutput
-	require.NoError(t, json.Unmarshal(data, &output))
-	assert.Contains(t, output.Teams, "Software Engineering")
-	assert.Contains(t, output.Technologies, "Meta Quest")
-	assert.Contains(t, output.Roles, "Internship")
-	require.NotEmpty(t, output.Offices)
+	out := callTool[metaFiltersOutput](t, testMetaMCPClientServer(t), metaFiltersToolName, map[string]any{})
+	assert.Contains(t, out.Teams, "Software Engineering")
+	assert.Contains(t, out.Technologies, "Meta Quest")
+	assert.Contains(t, out.Roles, "Internship")
+	require.NotEmpty(t, out.Offices)
 	assert.Equal(t, metaLocation{
 		ID:          "aiken-dc",
 		DisplayName: "Aiken, SC",
 		State:       "South Carolina",
 		Country:     "United States",
-	}, output.Offices[0])
-}
-
-func TestMetaSearchJobsTechnologiesE2E(t *testing.T) {
-	client := testMetaMCPClientServer(t)
-	result, err := client.CallTool(t.Context(), &mcp.CallToolParams{
-		Name: metaSearchToolName,
-		Arguments: map[string]any{
-			// The mock replays the Singapore-filtered fixture for any
-			// variables containing "Singapore"; the point here is that the
-			// technologies param reaches search_input as divisions.
-			"technologies": []string{"Singapore"},
-		},
-	})
-	require.NoError(t, err)
-	require.False(t, result.IsError)
-
-	data, err := json.Marshal(result.StructuredContent)
-	require.NoError(t, err)
-	var output metaSearchOutput
-	require.NoError(t, json.Unmarshal(data, &output))
-	require.NotEmpty(t, output.Data)
+	}, out.Offices[0])
 }
 
 func TestMetaSearchJobsE2E(t *testing.T) {
-	client := testMetaMCPClientServer(t)
-	result, err := client.CallTool(t.Context(), &mcp.CallToolParams{
-		Name:      metaSearchToolName,
-		Arguments: make(map[string]any),
-	})
-	require.NoError(t, err)
-	require.False(t, result.IsError)
+	cs := testMetaMCPClientServer(t)
 
-	data, err := json.Marshal(result.StructuredContent)
-	require.NoError(t, err)
-	var output metaSearchOutput
-	require.NoError(t, json.Unmarshal(data, &output))
-	assert.Equal(t, 648, output.Total)
-	require.Len(t, output.Data, metaDefaultLimit)
+	out := callTool[metaSearchOutput](t, cs, metaSearchToolName, map[string]any{})
+	assert.Equal(t, 648, out.Total)
+	require.Len(t, out.Data, metaDefaultLimit)
 	assert.Equal(t, metaJobSummary{
 		JobID:     meta.MockJobID,
 		URL:       "https://www.metacareers.com/jobs/1063741453022215/",
-		Title:     metaTestJobTitle,
+		Title:     "Instagram Product Designer, Brand-in-Product",
 		Locations: []string{"Menlo Park, CA", "New York, NY", "San Francisco, CA"},
 		Teams:     []string{"Design & User Experience", "Creative"},
 		SubTeams:  []string{"Design"},
-	}, output.Data[0])
-}
+	}, out.Data[0])
 
-func TestMetaSearchJobsPagingE2E(t *testing.T) {
-	client := testMetaMCPClientServer(t)
-	result, err := client.CallTool(t.Context(), &mcp.CallToolParams{
-		Name: metaSearchToolName,
-		Arguments: map[string]any{
-			"limit":  5,
-			"offset": 645,
-		},
-	})
-	require.NoError(t, err)
-	require.False(t, result.IsError)
+	// Technologies param forwards as divisions to search_input.
+	techOut := callTool[metaSearchOutput](t, cs, metaSearchToolName, map[string]any{"technologies": []string{"Singapore"}})
+	require.NotEmpty(t, techOut.Data)
 
-	data, err := json.Marshal(result.StructuredContent)
-	require.NoError(t, err)
-	var output metaSearchOutput
-	require.NoError(t, json.Unmarshal(data, &output))
-	assert.Equal(t, 648, output.Total)
-	require.Len(t, output.Data, 3)
-}
+	paged := callTool[metaSearchOutput](t, cs, metaSearchToolName, map[string]any{"limit": 5, "offset": 645})
+	assert.Equal(t, 648, paged.Total)
+	require.Len(t, paged.Data, 3)
 
-func TestMetaSearchJobsLimitAboveSchemaMaxE2E(t *testing.T) {
-	client := testMetaMCPClientServer(t)
-	result, err := client.CallTool(t.Context(), &mcp.CallToolParams{
-		Name:      metaSearchToolName,
-		Arguments: map[string]any{"limit": 10000},
-	})
-	require.NoError(t, err)
-	assert.True(t, result.IsError, "limit exceeds the schema's maximum and should be rejected before reaching the handler")
-}
-
-func TestMetaSearchJobsFilteredE2E(t *testing.T) {
-	client := testMetaMCPClientServer(t)
-	result, err := client.CallTool(t.Context(), &mcp.CallToolParams{
-		Name: metaSearchToolName,
-		Arguments: map[string]any{
-			"keyword": "engineer",
-			"offices": []string{"Singapore"},
-		},
-	})
-	require.NoError(t, err)
-	require.False(t, result.IsError)
-
-	data, err := json.Marshal(result.StructuredContent)
-	require.NoError(t, err)
-	var output metaSearchOutput
-	require.NoError(t, json.Unmarshal(data, &output))
-	require.NotEmpty(t, output.Data)
-	for _, job := range output.Data {
+	filtered := callTool[metaSearchOutput](t, cs, metaSearchToolName, map[string]any{"keyword": "engineer", "offices": []string{"Singapore"}})
+	require.NotEmpty(t, filtered.Data)
+	for _, job := range filtered.Data {
 		assert.Contains(t, job.Locations, "Singapore")
 	}
+
+	assert.True(t, callToolResult(t, cs, metaSearchToolName, map[string]any{"limit": 10000}).IsError, "limit above schema max should be rejected")
 }
 
 func TestMetaGetJobDetailE2E(t *testing.T) {
-	client := testMetaMCPClientServer(t)
-	result, err := client.CallTool(t.Context(), &mcp.CallToolParams{
-		Name:      metaDetailToolName,
-		Arguments: map[string]any{metaTestJobIDKey: meta.MockJobID},
-	})
-	require.NoError(t, err)
-	require.False(t, result.IsError)
-
-	data, err := json.Marshal(result.StructuredContent)
-	require.NoError(t, err)
-	var output metaDetailOutput
-	require.NoError(t, json.Unmarshal(data, &output))
-	assert.Equal(t, meta.MockJobID, output.JobID)
-	assert.Equal(t, metaTestJobTitle, output.Title)
-	assert.Equal(t, []string{"Menlo Park, CA", "New York, NY", "San Francisco, CA"}, output.Locations)
-	assert.Contains(t, output.Description, "Product Designer")
-	assert.NotContains(t, output.Description, "<span>")
-	assert.NotEmpty(t, output.Responsibilities)
-	assert.NotEmpty(t, output.MinimumQualifications)
-	assert.NotEmpty(t, output.PreferredQualifications)
-	require.Len(t, output.Compensation, 1)
+	cs := testMetaMCPClientServer(t)
+	out := callTool[metaDetailOutput](t, cs, metaDetailToolName, map[string]any{"job_id": meta.MockJobID})
+	assert.Equal(t, meta.MockJobID, out.JobID)
+	assert.Equal(t, "Instagram Product Designer, Brand-in-Product", out.Title)
+	assert.Equal(t, []string{"Menlo Park, CA", "New York, NY", "San Francisco, CA"}, out.Locations)
+	assert.Contains(t, out.Description, "Product Designer")
+	assert.NotContains(t, out.Description, "<span>")
+	assert.NotEmpty(t, out.Responsibilities)
+	assert.NotEmpty(t, out.MinimumQualifications)
+	assert.NotEmpty(t, out.PreferredQualifications)
+	require.Len(t, out.Compensation, 1)
 	assert.Equal(t, metaCompensation{
 		CountryCode: "US",
 		Minimum:     "$201,000/year",
 		Maximum:     "$278,000/year",
 		HasBonus:    true,
 		HasEquity:   true,
-	}, output.Compensation[0])
-}
+	}, out.Compensation[0])
 
-func TestMetaGetJobDetailNotFoundE2E(t *testing.T) {
-	client := testMetaMCPClientServer(t)
-	result, err := client.CallTool(t.Context(), &mcp.CallToolParams{
-		Name:      metaDetailToolName,
-		Arguments: map[string]any{metaTestJobIDKey: meta.MockNotFoundJobID},
-	})
-	require.NoError(t, err)
-	require.True(t, result.IsError)
-	content, ok := result.Content[0].(*mcp.TextContent)
-	require.True(t, ok)
-	assert.Contains(t, content.Text, "job not found")
+	assert.Contains(t, callToolErr(t, cs, metaDetailToolName, map[string]any{"job_id": meta.MockNotFoundJobID}), "job not found")
 }
