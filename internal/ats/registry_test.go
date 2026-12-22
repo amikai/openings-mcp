@@ -351,3 +351,113 @@ func TestMissErrorCountsRosterEntriesNotKeys(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "2 companies are supported")
 }
+
+func TestSuggestIgnoresShortSlugReverseSubstring(t *testing.T) {
+	r, err := NewRegistry(
+		&fakeAdapter{name: "workday", roster: []CompanyInfo{
+			{Slug: "ab", Name: "AB Co"},
+			{Slug: "as", Name: "AS Co"},
+			{Slug: "is", Name: "IS Co"},
+			{Slug: "databricks", Name: "Databricks"},
+			{Slug: "datadog", Name: "Datadog"},
+		}},
+	)
+	require.NoError(t, err)
+
+	_, err = r.Resolve("databrcks")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "closest matches: databricks")
+	assert.NotContains(t, err.Error(), "closest matches: ab")
+	assert.NotContains(t, err.Error(), ", ab")
+	assert.NotContains(t, err.Error(), ", as")
+	assert.NotContains(t, err.Error(), ", is")
+}
+
+func TestSuggestMatchesDisplayNameWhenSlugIsOpaque(t *testing.T) {
+	r, err := NewRegistry(
+		&fakeAdapter{name: "oracle", roster: []CompanyInfo{
+			{Slug: "fa-euwp-saasfaprod1.fa.ocs.oraclecloud.com/CX_1", Name: "Mayo Clinic"},
+		}},
+		&fakeAdapter{name: "lever", roster: []CompanyInfo{
+			{Slug: "acme", Name: "Acme Corp"},
+		}},
+	)
+	require.NoError(t, err)
+
+	_, err = r.Resolve("Mayo Clinc")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "Mayo Clinic")
+
+	resolution, err := r.Resolve("Mayo Clinic")
+	require.NoError(t, err)
+	a, slug, ok := resolution.Single()
+	require.True(t, ok)
+	assert.Equal(t, "oracle", a.Name())
+	assert.Equal(t, "fa-euwp-saasfaprod1.fa.ocs.oraclecloud.com/CX_1", slug)
+}
+
+func TestLookupExactMatchAndMiss(t *testing.T) {
+	r := testRegistry(t)
+
+	res, ok := r.Lookup("NVIDIA Corp")
+	require.True(t, ok)
+	a, slug, single := res.Single()
+	require.True(t, single)
+	assert.Equal(t, "workday", a.Name())
+	assert.Equal(t, "nvidia", slug)
+
+	res, ok = r.Lookup("https://jobs.fake-lever.example/somestartup")
+	require.True(t, ok)
+	a, slug, single = res.Single()
+	require.True(t, single)
+	assert.Equal(t, "lever", a.Name())
+	assert.Equal(t, "somestartup", slug)
+
+	_, ok = r.Lookup("   ")
+	assert.False(t, ok)
+	_, ok = r.Lookup("palantir tech")
+	assert.False(t, ok)
+	_, ok = r.Lookup("https://careers.example.com/unrecognized")
+	assert.False(t, ok)
+}
+
+func TestSuggestOpaqueSlugNeverLeaksOnHostSubstring(t *testing.T) {
+	r, err := NewRegistry(
+		&fakeAdapter{name: "avature", roster: []CompanyInfo{
+			{Slug: "https://clinicianjobs.advocatehealth.org/careers", Name: "Advocate Health"},
+		}},
+		&fakeAdapter{name: "oracle", roster: []CompanyInfo{
+			{Slug: "fa-euwp-saasfaprod1.fa.ocs.oraclecloud.com/CX_1", Name: "CloudNine Systems"},
+		}},
+	)
+	require.NoError(t, err)
+
+	_, err = r.Resolve("advocate")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "Advocate Health")
+	assert.NotContains(t, err.Error(), "clinicianjobs.advocatehealth.org")
+
+	_, err = r.Resolve("cloud")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "CloudNine Systems")
+	assert.NotContains(t, err.Error(), "oraclecloud.com")
+}
+
+func TestSuggestDedupesCaseVariantsSharingNormalizedKey(t *testing.T) {
+	r, err := NewRegistry(
+		&fakeAdapter{name: "lever", host: "lever.example", roster: []CompanyInfo{
+			{Slug: "acme", Name: "Acme"},
+		}},
+		&fakeAdapter{name: "teamtailor", host: "teamtailor.example", roster: []CompanyInfo{
+			{Slug: "career.acme.example", Name: "Acme"},
+		}},
+		&fakeAdapter{name: "workday", roster: []CompanyInfo{
+			{Slug: "acmedata", Name: "Acme Data"},
+			{Slug: "acmelabs", Name: "Acme Labs"},
+		}},
+	)
+	require.NoError(t, err)
+
+	got := r.suggest("acm", 3)
+	assert.Equal(t, []string{"Acme", "acmedata", "acmelabs"}, got)
+}
