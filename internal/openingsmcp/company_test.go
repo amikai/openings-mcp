@@ -128,6 +128,7 @@ func TestCompanySearchUnknownCompanyTeaches(t *testing.T) {
 		&mcp.CallToolRequest{},
 		reg,
 		"acme corp intl",
+		companyToolSearch,
 		"",
 		"",
 	)
@@ -680,4 +681,153 @@ func callCompanyToolWithSessionOptions(
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	return result
+}
+
+func TestCompanyToolsTeachFirstPartyDedicatedTools(t *testing.T) {
+	tests := []struct {
+		name      string
+		tool      string
+		arguments map[string]any
+		wantTool  string
+		wantSite  string
+	}{
+		{
+			name:      "amazon_name_search",
+			tool:      "search_jobs_by_company",
+			arguments: map[string]any{"company": "Amazon"},
+			wantTool:  "amazon_search_jobs",
+			wantSite:  "https://www.amazon.jobs",
+		},
+		{
+			name:      "amazon_url_search",
+			tool:      "search_jobs_by_company",
+			arguments: map[string]any{"company": "https://www.amazon.jobs/en/search?base_query=golang"},
+			wantTool:  "amazon_search_jobs",
+			wantSite:  "https://www.amazon.jobs",
+		},
+		{
+			name:      "apple_filters",
+			tool:      "get_filters_by_company",
+			arguments: map[string]any{"company": "https://jobs.apple.com/en-us/search"},
+			wantTool:  "apple_get_search_filters",
+			wantSite:  "https://jobs.apple.com",
+		},
+		{
+			name:      "google_url_search",
+			tool:      "search_jobs_by_company",
+			arguments: map[string]any{"company": "https://www.google.com/about/careers/applications/jobs/results"},
+			wantTool:  "google_search_jobs",
+			wantSite:  "https://www.google.com/about/careers/applications/jobs",
+		},
+		{
+			name:      "meta_filters",
+			tool:      "get_filters_by_company",
+			arguments: map[string]any{"company": "Meta Platforms, Inc."},
+			wantTool:  "meta_get_search_filters",
+			wantSite:  "https://www.metacareers.com",
+		},
+		{
+			name:      "tsmc_cjk_detail",
+			tool:      "get_job_detail_by_company",
+			arguments: map[string]any{"company": "台積電", "job_id": "12345"},
+			wantTool:  "tsmc_get_job_detail",
+			wantSite:  "https://careers.tsmc.com",
+		},
+		{
+			name:      "tsmc_filters_without_separate_filter_tool",
+			tool:      "get_filters_by_company",
+			arguments: map[string]any{"company": "TSMC"},
+			wantTool:  "tsmc_search_jobs",
+			wantSite:  "https://careers.tsmc.com",
+		},
+		{
+			name:      "bare_host_jobs_apple_com",
+			tool:      "search_jobs_by_company",
+			arguments: map[string]any{"company": "jobs.apple.com"},
+			wantTool:  "apple_search_jobs",
+			wantSite:  "https://jobs.apple.com",
+		},
+		{
+			name:      "bare_host_careers_google_com",
+			tool:      "search_jobs_by_company",
+			arguments: map[string]any{"company": "careers.google.com"},
+			wantTool:  "google_search_jobs",
+			wantSite:  "https://www.google.com/about/careers/applications/jobs",
+		},
+		{
+			name:      "bare_host_metacareers_com",
+			tool:      "search_jobs_by_company",
+			arguments: map[string]any{"company": "metacareers.com"},
+			wantTool:  "meta_search_jobs",
+			wantSite:  "https://www.metacareers.com",
+		},
+		{
+			name:      "bare_host_careers_tsmc_com",
+			tool:      "search_jobs_by_company",
+			arguments: map[string]any{"company": "careers.tsmc.com"},
+			wantTool:  "tsmc_search_jobs",
+			wantSite:  "https://careers.tsmc.com",
+		},
+		{
+			name:      "localized_apple_careers_path",
+			tool:      "search_jobs_by_company",
+			arguments: map[string]any{"company": "https://www.apple.com/tw/careers/"},
+			wantTool:  "apple_search_jobs",
+			wantSite:  "https://jobs.apple.com",
+		},
+		{
+			name:      "localized_google_careers_path",
+			tool:      "search_jobs_by_company",
+			arguments: map[string]any{"company": "https://www.google.com/intl/zh-TW/about/careers/applications/jobs/results"},
+			wantTool:  "google_search_jobs",
+			wantSite:  "https://www.google.com/about/careers/applications/jobs",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stub := &stubAdapter{}
+			reg := testCompanyRegistry(t, stub)
+
+			result := callCompanyTool(t, reg, tt.tool, tt.arguments)
+			require.True(t, result.IsError)
+			require.Len(t, result.Content, 1)
+			text, ok := result.Content[0].(*mcp.TextContent)
+			require.True(t, ok)
+
+			assert.Contains(t, text.Text, tt.wantTool)
+			assert.Contains(t, text.Text, tt.wantSite)
+			assert.False(t, stub.searchCalled)
+			assert.False(t, stub.filtersCalled)
+			assert.False(t, stub.detailCalled)
+		})
+	}
+}
+
+func TestCompanyToolsFirstPartyCollisionDisambiguatesATSURL(t *testing.T) {
+	stub := &stubAdapter{
+		name:         "avature",
+		host:         "tsmc.avature.example",
+		roster:       []ats.CompanyInfo{{Slug: "careers", Name: "TSMC"}},
+		searchResult: &ats.SearchResult{Jobs: []ats.JobSummary{{JobID: "av-1", Title: "Regional Role"}}},
+	}
+	reg := testCompanyRegistry(t, stub)
+
+	// Bare "TSMC" teaches tsmc_search_jobs rather than silently routing to Avature,
+	// while surfacing the Avature careers URL as an explicit escape hatch.
+	blocked := callCompanyTool(t, reg, "search_jobs_by_company", map[string]any{"company": "TSMC"})
+	require.True(t, blocked.IsError)
+	text, ok := blocked.Content[0].(*mcp.TextContent)
+	require.True(t, ok)
+	assert.Contains(t, text.Text, "tsmc_search_jobs")
+	assert.Contains(t, text.Text, "https://tsmc.avature.example/careers")
+	assert.False(t, stub.searchCalled)
+
+	// Passing the explicit ATS careers URL bypasses the bare-name guard and resolves.
+	allowed := callCompanyTool(t, reg, "search_jobs_by_company", map[string]any{
+		"company": "https://tsmc.avature.example/careers",
+	})
+	require.False(t, allowed.IsError)
+	assert.True(t, stub.searchCalled)
+	assert.Equal(t, "careers", stub.searchCompany)
 }

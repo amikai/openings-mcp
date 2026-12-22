@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -170,6 +171,200 @@ func (e *AmbiguousCompanyError) Error() string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
+type companyToolKind int
+
+const (
+	companyToolSearch companyToolKind = iota
+	companyToolFilters
+	companyToolDetail
+)
+
+type firstPartySite struct {
+	name        string
+	careersURL  string
+	searchTool  string
+	filtersTool string
+	detailTool  string
+}
+
+var (
+	firstPartyAmazon = firstPartySite{
+		name:       "Amazon",
+		careersURL: "https://www.amazon.jobs",
+		searchTool: "amazon_search_jobs",
+		detailTool: "amazon_get_job_detail",
+	}
+	firstPartyApple = firstPartySite{
+		name:        "Apple",
+		careersURL:  "https://jobs.apple.com",
+		searchTool:  "apple_search_jobs",
+		filtersTool: "apple_get_search_filters",
+		detailTool:  "apple_get_job_detail",
+	}
+	firstPartyGoogle = firstPartySite{
+		name:       "Google",
+		careersURL: "https://www.google.com/about/careers/applications/jobs",
+		searchTool: "google_search_jobs",
+		detailTool: "google_get_job_detail",
+	}
+	firstPartyMeta = firstPartySite{
+		name:        "Meta",
+		careersURL:  "https://www.metacareers.com",
+		searchTool:  "meta_search_jobs",
+		filtersTool: "meta_get_search_filters",
+		detailTool:  "meta_get_job_detail",
+	}
+	firstPartyTSMC = firstPartySite{
+		name:       "TSMC",
+		careersURL: "https://careers.tsmc.com",
+		searchTool: "tsmc_search_jobs",
+		detailTool: "tsmc_get_job_detail",
+	}
+
+	firstPartyByNormalizedName = map[string]firstPartySite{
+		"amazon":                                firstPartyAmazon,
+		"amazoncom":                             firstPartyAmazon,
+		"amazoninc":                             firstPartyAmazon,
+		"amazoncominc":                          firstPartyAmazon,
+		"amazonjobs":                            firstPartyAmazon,
+		"apple":                                 firstPartyApple,
+		"applecom":                              firstPartyApple,
+		"appleinc":                              firstPartyApple,
+		"applecomputer":                         firstPartyApple,
+		"applecareers":                          firstPartyApple,
+		"google":                                firstPartyGoogle,
+		"googlecom":                             firstPartyGoogle,
+		"googleinc":                             firstPartyGoogle,
+		"googlellc":                             firstPartyGoogle,
+		"googlecareers":                         firstPartyGoogle,
+		"meta":                                  firstPartyMeta,
+		"metacom":                               firstPartyMeta,
+		"metaplatforms":                         firstPartyMeta,
+		"metaplatformsinc":                      firstPartyMeta,
+		"metacareers":                           firstPartyMeta,
+		"tsmc":                                  firstPartyTSMC,
+		"tsmccom":                               firstPartyTSMC,
+		"tsmccareers":                           firstPartyTSMC,
+		"taiwansemiconductor":                   firstPartyTSMC,
+		"taiwansemiconductormanufacturing":      firstPartyTSMC,
+		"taiwansemiconductormanufacturingco":    firstPartyTSMC,
+		"taiwansemiconductormanufacturingcoltd": firstPartyTSMC,
+		"taiwansemiconductormanufacturingcompany": firstPartyTSMC,
+		"台積電":      firstPartyTSMC,
+		"台灣積體電路":   firstPartyTSMC,
+		"台灣積體電路製造": firstPartyTSMC,
+		"台灣積體電路製造股份有限公司": firstPartyTSMC,
+	}
+)
+
+func hasPathSegment(path, segment string) bool {
+	for part := range strings.SplitSeq(path, "/") {
+		if part == segment {
+			return true
+		}
+	}
+	return false
+}
+
+func matchFirstPartyURL(u *url.URL) (firstPartySite, bool) {
+	host := strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
+	path := strings.ToLower(u.Path)
+	switch {
+	case host == "amazon.jobs" || strings.HasSuffix(host, ".amazon.jobs"):
+		return firstPartyAmazon, true
+	case host == "jobs.apple.com" || (host == "apple.com" && (hasPathSegment(path, "careers") || hasPathSegment(path, "jobs"))):
+		return firstPartyApple, true
+	case host == "careers.google.com" || (host == "google.com" && strings.Contains(path, "/about/careers")):
+		return firstPartyGoogle, true
+	case host == "metacareers.com" || strings.HasSuffix(host, ".metacareers.com") ||
+		host == "facebookcareers.com" || strings.HasSuffix(host, ".facebookcareers.com"):
+		return firstPartyMeta, true
+	case host == "careers.tsmc.com" || (host == "tsmc.com" && hasPathSegment(path, "careers")):
+		return firstPartyTSMC, true
+	default:
+		return firstPartySite{}, false
+	}
+}
+
+// parseBareFirstPartyHost handles schemeless bare domains without a trailing
+// slash (e.g. "jobs.apple.com", "careers.google.com", "metacareers.com",
+// "careers.tsmc.com") that ats.ParseCareersInput leaves as plain names so
+// dotted company names like "Cake.me" are not misclassified as URLs.
+func parseBareFirstPartyHost(raw string) (firstPartySite, bool) {
+	s := strings.TrimSpace(raw)
+	if strings.Contains(s, "://") || strings.Contains(s, "/") || !strings.Contains(s, ".") || strings.ContainsAny(s, " \t\r\n") {
+		return firstPartySite{}, false
+	}
+	u, err := url.Parse("https://" + s)
+	if err != nil || u.Hostname() == "" {
+		return firstPartySite{}, false
+	}
+	return matchFirstPartyURL(u)
+}
+
+// firstPartyTeachingError intercepts names and official careers URLs of the
+// five employers that have dedicated first-party tools in openings-mcp, so
+// callers are routed to those first-party tools instead of silently hitting an
+// unrelated or secondary ATS board in the roster. Explicit ATS URLs (e.g.
+// https://tsmc.avature.net/careers) pass through untouched.
+func firstPartyTeachingError(reg *ats.Registry, input string, kind companyToolKind) error {
+	if u, ok := ats.ParseCareersInput(input); ok {
+		site, matched := matchFirstPartyURL(u)
+		if !matched {
+			return nil
+		}
+		return formatFirstPartyError(site, kind, nil)
+	}
+	if site, matched := parseBareFirstPartyHost(input); matched {
+		return formatFirstPartyError(site, kind, nil)
+	}
+
+	site, ok := firstPartyByNormalizedName[ats.NormalizeKey(input)]
+	if !ok {
+		return nil
+	}
+
+	var atsURLs []string
+	if reg != nil {
+		if resolution, ok := reg.Lookup(input); ok {
+			for _, c := range resolution.Candidates() {
+				if c.CareersURL != "" {
+					atsURLs = append(atsURLs, c.CareersURL)
+				}
+			}
+		}
+	}
+	return formatFirstPartyError(site, kind, atsURLs)
+}
+
+func formatFirstPartyError(site firstPartySite, kind companyToolKind, atsURLs []string) error {
+	var msg string
+	switch kind {
+	case companyToolSearch:
+		msg = fmt.Sprintf("%s has dedicated first-party tools (%s): call %s (and %s for full postings) instead of search_jobs_by_company.",
+			site.name, site.careersURL, site.searchTool, site.detailTool)
+	case companyToolFilters:
+		if site.filtersTool != "" {
+			msg = fmt.Sprintf("%s has dedicated first-party tools (%s): call %s before %s instead of get_filters_by_company.",
+				site.name, site.careersURL, site.filtersTool, site.searchTool)
+		} else {
+			msg = fmt.Sprintf("%s has dedicated first-party tools (%s): pass structured filter parameters directly to %s instead of get_filters_by_company.",
+				site.name, site.careersURL, site.searchTool)
+		}
+	case companyToolDetail:
+		msg = fmt.Sprintf("%s has dedicated first-party tools (%s): call %s with a job identifier from %s instead of get_job_detail_by_company.",
+			site.name, site.careersURL, site.detailTool, site.searchTool)
+	default:
+		msg = fmt.Sprintf("%s has dedicated first-party tools (%s): call %s instead of the unified company tools.",
+			site.name, site.careersURL, site.searchTool)
+	}
+	if len(atsURLs) > 0 {
+		msg += fmt.Sprintf(" If you specifically meant the separate ATS board in the roster instead, retry with its careers URL: %s",
+			strings.Join(atsURLs, ", "))
+	}
+	return errors.New(msg)
+}
+
 type companyToolResolution struct {
 	adapter ats.Adapter
 	slug    string
@@ -185,9 +380,14 @@ func resolveCompanyForTool(
 	req *mcp.CallToolRequest,
 	reg *ats.Registry,
 	input string,
+	kind companyToolKind,
 	selectionHint string,
 	fallbackHint string,
 ) (companyToolResolution, error) {
+	if err := firstPartyTeachingError(reg, input, kind); err != nil {
+		return companyToolResolution{}, err
+	}
+
 	resolution, err := reg.Resolve(input)
 	if err != nil {
 		return companyToolResolution{}, err
@@ -375,7 +575,7 @@ func RegisterCompany(s *mcp.Server, reg *ats.Registry) {
 		Annotations: &mcp.ToolAnnotations{Title: "Search jobs by company", ReadOnlyHint: true},
 		InputSchema: companySearchInputSchema,
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in *companySearchInput) (*mcp.CallToolResult, *companySearchOutput, error) {
-		resolved, err := resolveCompanyForTool(req, reg, in.Company, "", "")
+		resolved, err := resolveCompanyForTool(req, reg, in.Company, companyToolSearch, "", "")
 		if err != nil {
 			return nil, nil, err
 		}
@@ -394,7 +594,7 @@ func RegisterCompany(s *mcp.Server, reg *ats.Registry) {
 		Description: "Get company-specific filters when a job search needs narrowing beyond query and location.",
 		Annotations: &mcp.ToolAnnotations{Title: "Get company job filters", ReadOnlyHint: true},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in *companyFiltersInput) (*mcp.CallToolResult, *companyFiltersOutput, error) {
-		resolved, err := resolveCompanyForTool(req, reg, in.Company, "", "")
+		resolved, err := resolveCompanyForTool(req, reg, in.Company, companyToolFilters, "", "")
 		if err != nil {
 			return nil, nil, err
 		}
@@ -417,7 +617,7 @@ func RegisterCompany(s *mcp.Server, reg *ats.Registry) {
 			selectionHint = "Choose the same company that produced this job_id."
 			fallbackHint  = "Use the same company value that produced this job_id."
 		)
-		resolved, err := resolveCompanyForTool(req, reg, in.Company, selectionHint, fallbackHint)
+		resolved, err := resolveCompanyForTool(req, reg, in.Company, companyToolDetail, selectionHint, fallbackHint)
 		if err != nil {
 			return nil, nil, err
 		}
