@@ -6,13 +6,9 @@ import (
 	"strings"
 )
 
-// ParseCareersInput reports whether a company input is a careers-URL
+// parseCareersInput reports whether a company input is a careers-URL
 // candidate and parses it. Scheme-less inputs like "jobs.lever.co/acme"
 // get https; anything without both a dot and a path stays a name.
-func ParseCareersInput(s string) (*url.URL, bool) {
-	return parseCareersInput(s)
-}
-
 func parseCareersInput(s string) (*url.URL, bool) {
 	s = strings.TrimSpace(s)
 	if !strings.Contains(s, "://") {

@@ -1,9 +1,6 @@
-# goreleaser and local build output
+# goreleaser output
 dist/
-/openings-mcp
 
-# Local scratch, case studies, and editor metadata
-/.tmp/
+# Local case studies and Serena metadata
 /case-study/
 /.serena/
-/.claude/settings.local.json
