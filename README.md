@@ -90,11 +90,9 @@ docker pull ghcr.io/amikai/openings-mcp
 Run openings-mcp as a local HTTP server, then point your tools at it. Every
 session in every tool shares that one process.
 
-**1. Start the server:** run `openings-mcp --http` (listens on `127.0.0.1:8080`
-by default) and leave it running in its own terminal. With Docker, bind all
-interfaces inside the container (`--http=:8080`) while publishing only on the
-host's loopback interface:
-`docker run -d --rm --name openings-mcp -p 127.0.0.1:8080:8080 ghcr.io/amikai/openings-mcp --http=:8080`
+**1. Start the server:** run `openings-mcp --http=127.0.0.1:8080` and leave
+it running in its own terminal. With Docker, run
+`docker run -d --rm --name openings-mcp -p 127.0.0.1:8080:8080 ghcr.io/amikai/openings-mcp --http`
 and stop it with `docker stop openings-mcp`.
 
 **2. Add it to your tool**

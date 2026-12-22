@@ -4,9 +4,9 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 )
 
 // registryEntry binds one resolved company to the adapter that serves it.
@@ -16,20 +16,12 @@ type registryEntry struct {
 	name    string
 }
 
-// suggestEntry precomputes normalized forms of one roster entry's slug and
-// display name so missed lookups don't re-normalize 41k+ rows.
-type suggestEntry struct {
-	slug       string
-	name       string
-	normSlug   string
-	normName   string
-	opaqueSlug bool
+// slugEntry pairs a roster slug with its precomputed normalized form, so
+// the suggestion path doesn't re-normalize the whole roster on every miss.
+type slugEntry struct {
+	slug string
+	norm string
 }
-
-// minReverseSubstringRunes blocks 1–3 character roster slugs ("ab", "as",
-// "ey", "is", "qa", "arm", "ing") from matching as embedded substrings inside
-// longer typo queries like "databrcks" and crowding out 1-edit matches.
-const minReverseSubstringRunes = 4
 
 // Registry is the read-only union of every adapter's roster, built once at
 // startup. It owns name resolution; adapters never see unresolved input.
@@ -42,7 +34,7 @@ type Registry struct {
 	adapters []Adapter                  // registration order; polled for careers-URL input
 	bySlug   map[string][]registryEntry // key: normalize(slug)
 	byName   map[string][]registryEntry // key: normalize(display name)
-	entries  []suggestEntry             // one entry per roster row, for suggestions
+	slugs    []slugEntry                // sorted by slug, for suggestions; one entry per distinct roster slug
 	// entryCount is the number of roster rows across every adapter — the
 	// figure the miss error advertises. It is not len(bySlug) or
 	// len(byName): those count distinct normalized keys, which undercounts
@@ -156,6 +148,7 @@ func NewRegistry(adapters ...Adapter) (*Registry, error) {
 		bySlug:   make(map[string][]registryEntry),
 		byName:   make(map[string][]registryEntry),
 	}
+	seenSlugs := make(map[string]bool)
 	var allEntries []registryEntry
 	for _, a := range adapters {
 		localSlugs := make(map[string]string) // normalized -> original slug, this adapter's roster only
@@ -178,14 +171,11 @@ func NewRegistry(adapters ...Adapter) (*Registry, error) {
 			r.bySlug[slugKey] = append(r.bySlug[slugKey], e)
 			r.byName[nameKey] = append(r.byName[nameKey], e)
 			allEntries = append(allEntries, e)
-			r.entries = append(r.entries, suggestEntry{
-				slug:       c.Slug,
-				name:       c.Name,
-				normSlug:   slugKey,
-				normName:   nameKey,
-				opaqueSlug: isOpaqueSlug(c.Slug),
-			})
 			r.entryCount++
+			if !seenSlugs[c.Slug] {
+				seenSlugs[c.Slug] = true
+				r.slugs = append(r.slugs, slugEntry{slug: c.Slug, norm: slugKey})
+			}
 		}
 	}
 
@@ -208,44 +198,8 @@ func NewRegistry(adapters ...Adapter) (*Registry, error) {
 		}
 	}
 
+	slices.SortFunc(r.slugs, func(a, b slugEntry) int { return strings.Compare(a.slug, b.slug) })
 	return r, nil
-}
-
-// isOpaqueSlug reports whether a roster slug is a URL, host, or multi-segment
-// path identifier (e.g. Oracle "host/CX_1", Avature "https://...", MokaHR
-// "org/siteId", Dayforce "ns/board", Teamtailor "career.teamtailor.com")
-// rather than a human-readable company token.
-func isOpaqueSlug(slug string) bool {
-	return strings.ContainsAny(slug, "/.")
-}
-
-// Lookup performs an exact O(1) resolution by careers URL, roster slug, or
-// display name without computing fuzzy suggestions on a miss.
-func (r *Registry) Lookup(company string) (CompanyResolution, bool) {
-	key := normalize(company)
-	if key == "" {
-		return CompanyResolution{}, false
-	}
-	res, _ := r.lookupNormalized(company, key)
-	return res, len(res.entries) > 0
-}
-
-func (r *Registry) lookupNormalized(company, key string) (res CompanyResolution, urlShaped bool) {
-	if u, ok := parseCareersInput(company); ok {
-		urlShaped = true
-		for _, a := range r.adapters {
-			if slug, ok := a.ParseCareersURL(u); ok {
-				return CompanyResolution{
-					entries: []registryEntry{{adapter: a, slug: slug}},
-				}, true
-			}
-		}
-	}
-	candidates := r.candidates(key)
-	if len(candidates) == 0 {
-		return CompanyResolution{}, urlShaped
-	}
-	return CompanyResolution{entries: candidates}, urlShaped
 }
 
 // Resolve maps a user-supplied company string to a [CompanyResolution]. The
@@ -258,7 +212,7 @@ func (r *Registry) lookupNormalized(company, key string) (res CompanyResolution,
 // including a URL shape no adapter recognizes — falls through to the
 // roster union of slug and name hits. One or more hits are a successful
 // resolution; callers decide how to handle multiple choices. Zero returns
-// a teaching error with either the closest roster names/slugs or the supported
+// a teaching error with either the closest roster slugs or the supported
 // careers-page hosts when the input was URL-shaped.
 func (r *Registry) Resolve(company string) (CompanyResolution, error) {
 	key := normalize(company)
@@ -266,15 +220,27 @@ func (r *Registry) Resolve(company string) (CompanyResolution, error) {
 		return CompanyResolution{}, errors.New("company is required")
 	}
 
-	res, urlShaped := r.lookupNormalized(company, key)
-	if len(res.entries) > 0 {
-		return res, nil
+	urlShaped := false
+	if u, ok := parseCareersInput(company); ok {
+		urlShaped = true
+		for _, a := range r.adapters {
+			if slug, ok := a.ParseCareersURL(u); ok {
+				return CompanyResolution{
+					entries: []registryEntry{{adapter: a, slug: slug}},
+				}, nil
+			}
+		}
 	}
-	if urlShaped {
-		return CompanyResolution{}, fmt.Errorf("unrecognized careers URL %q; supported careers-page hosts: %s", company, strings.Join(r.careersHostPatterns(), ", "))
+
+	candidates := r.candidates(key)
+	if len(candidates) == 0 {
+		if urlShaped {
+			return CompanyResolution{}, fmt.Errorf("unrecognized careers URL %q; supported careers-page hosts: %s", company, strings.Join(r.careersHostPatterns(), ", "))
+		}
+		return CompanyResolution{}, fmt.Errorf("unknown company %q; closest matches: %s. %d companies are supported — pass one of the suggested slugs",
+			company, strings.Join(r.suggest(key, 3), ", "), r.entryCount)
 	}
-	return CompanyResolution{}, fmt.Errorf("unknown company %q; closest matches: %s. %d companies are supported — pass one of the suggested names or slugs",
-		company, strings.Join(r.suggest(key, 3), ", "), r.entryCount)
+	return CompanyResolution{entries: candidates}, nil
 }
 
 // candidates returns the deduplicated union of bySlug[key] and byName[key],
@@ -315,12 +281,6 @@ func (r *Registry) careersHostPatterns() []string {
 	return patterns
 }
 
-// NormalizeKey folds case and strips everything except Unicode letters and
-// digits, matching the registry's slug and display-name lookup key.
-func NormalizeKey(s string) string {
-	return normalize(s)
-}
-
 // normalize folds case and strips everything but letters and digits, so
 // "Workday, Inc." and "workday inc" collide on purpose.
 func normalize(s string) string {
@@ -333,152 +293,43 @@ func normalize(s string) string {
 	return b.String()
 }
 
-type scoredSuggestion struct {
-	label   string
-	normKey string
-	dist    int
-	diff    int
-}
-
-func compareScoredSuggestions(a, b scoredSuggestion) int {
-	return cmp.Or(
-		cmp.Compare(a.dist, b.dist),
-		cmp.Compare(a.diff, b.diff),
-		strings.Compare(a.label, b.label),
-	)
-}
-
-type levenshteinScratch struct {
-	runes []rune
-	prev  []int
-	curr  []int
-}
-
-// suggest ranks roster companies for a missed lookup against normalized
-// slugs and display names while maintaining only a top-n buffer deduplicated
-// by normalized label:
-//   - prefix hits (dist 0) and forward substrings (dist 1) rank first;
-//   - 1-edit typos (dist 1) beat shorter reverse-substring matches (dist 2);
-//   - reverse substrings require >= 4 runes so 1–3 char slugs ("ab", "is")
-//     cannot hijack unrelated typo queries;
-//   - opaque URL/host/path slugs (containing '/' or '.') score via display
-//     name so boilerplate host substrings never leak raw endpoints into suggestions.
+// suggest ranks slugs for a missed lookup: substring hits (either
+// direction) beat everything, then edit distance breaks ties. r.slugs
+// already carries at most one entry per distinct roster slug, so results
+// need no further deduplication.
 func (r *Registry) suggest(key string, n int) []string {
-	if n <= 0 || len(r.entries) == 0 {
-		return nil
+	type scored struct {
+		slug string
+		dist int
 	}
-	keyRunes := []rune(key)
-	var scratch levenshteinScratch
-	top := make([]scoredSuggestion, 0, n)
-
-	for _, e := range r.entries {
-		cutoff := -1
-		if len(top) == n {
-			cutoff = top[n-1].dist
+	ranked := make([]scored, 0, len(r.slugs))
+	for _, s := range r.slugs {
+		// Substring hits win outright; levenshtein only runs when needed.
+		var dist int
+		if !strings.Contains(s.norm, key) && !strings.Contains(key, s.norm) {
+			dist = levenshtein(key, s.norm)
 		}
-
-		var cand scoredSuggestion
-		if e.opaqueSlug && e.normName != "" {
-			nDist, nDiff := scoreSuggestionCandidate(key, keyRunes, e.normName, cutoff, &scratch)
-			cand = scoredSuggestion{label: e.name, normKey: e.normName, dist: nDist, diff: nDiff}
-		} else {
-			sDist, sDiff := scoreSuggestionCandidate(key, keyRunes, e.normSlug, cutoff, &scratch)
-			label, normKey, dist, diff := e.slug, e.normSlug, sDist, sDiff
-			if e.normName != "" && e.normName != e.normSlug {
-				nDist, nDiff := scoreSuggestionCandidate(key, keyRunes, e.normName, cutoff, &scratch)
-				if cmp.Or(cmp.Compare(nDist, sDist), cmp.Compare(nDiff, sDiff)) < 0 {
-					dist, diff = nDist, nDiff
-					if sDist > 2 {
-						label, normKey = e.name, e.normName
-					}
-				}
-			}
-			cand = scoredSuggestion{label: label, normKey: normKey, dist: dist, diff: diff}
-		}
-
-		top = insertTopSuggestion(top, cand, n)
+		ranked = append(ranked, scored{slug: s.slug, dist: dist})
 	}
-
-	out := make([]string, 0, len(top))
-	for _, item := range top {
-		out = append(out, item.label)
+	slices.SortFunc(ranked, func(a, b scored) int {
+		return cmp.Or(cmp.Compare(a.dist, b.dist), strings.Compare(a.slug, b.slug))
+	})
+	if len(ranked) > n {
+		ranked = ranked[:n]
+	}
+	out := make([]string, 0, len(ranked))
+	for _, s := range ranked {
+		out = append(out, s.slug)
 	}
 	return out
 }
 
-func insertTopSuggestion(top []scoredSuggestion, cand scoredSuggestion, n int) []scoredSuggestion {
-	for i := range top {
-		if top[i].normKey != cand.normKey {
-			continue
-		}
-		if compareScoredSuggestions(cand, top[i]) < 0 {
-			top[i] = cand
-			for j := i; j > 0 && compareScoredSuggestions(top[j], top[j-1]) < 0; j-- {
-				top[j], top[j-1] = top[j-1], top[j]
-			}
-		}
-		return top
-	}
-
-	if len(top) == n {
-		if compareScoredSuggestions(cand, top[n-1]) >= 0 {
-			return top
-		}
-		top[n-1] = cand
-	} else {
-		top = append(top, cand)
-	}
-	for j := len(top) - 1; j > 0 && compareScoredSuggestions(top[j], top[j-1]) < 0; j-- {
-		top[j], top[j-1] = top[j-1], top[j]
-	}
-	return top
-}
-
-func scoreSuggestionCandidate(key string, keyRunes []rune, cand string, cutoff int, scratch *levenshteinScratch) (dist, diff int) {
-	if cand == "" {
-		return len(keyRunes) + 100, len(keyRunes) + 100
-	}
-	candLen := utf8.RuneCountInString(cand)
-	diff = candLen - len(keyRunes)
-	if diff < 0 {
-		diff = -diff
-	}
-	switch {
-	case strings.HasPrefix(cand, key):
-		return 0, diff
-	case strings.Contains(cand, key):
-		return 1, diff
-	case candLen >= minReverseSubstringRunes && strings.Contains(key, cand):
-		return min(diff, 2), diff
-	default:
-		if cutoff >= 0 && diff > max(cutoff, 2) {
-			return diff, diff
-		}
-		return levenshteinRunes(keyRunes, cand, scratch), diff
-	}
-}
-
-// levenshtein computes the rune edit distance between a and b.
+// levenshtein is the classic two-row edit distance; rosters are a few
+// hundred short strings, so no need for anything fancier.
 func levenshtein(a, b string) int {
-	var scratch levenshteinScratch
-	return levenshteinRunes([]rune(a), b, &scratch)
-}
-
-// levenshteinRunes computes the two-row edit distance reusing caller-owned
-// rune and row buffers across candidates.
-func levenshteinRunes(ar []rune, b string, scratch *levenshteinScratch) int {
-	scratch.runes = scratch.runes[:0]
-	for _, r := range b {
-		scratch.runes = append(scratch.runes, r)
-	}
-	br := scratch.runes
-	need := len(br) + 1
-	if cap(scratch.prev) < need {
-		scratch.prev = make([]int, need)
-		scratch.curr = make([]int, need)
-	}
-	prev := scratch.prev[:need]
-	curr := scratch.curr[:need]
+	ar, br := []rune(a), []rune(b)
+	prev := make([]int, len(br)+1)
+	curr := make([]int, len(br)+1)
 	for j := range prev {
 		prev[j] = j
 	}
