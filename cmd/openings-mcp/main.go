@@ -5,11 +5,11 @@
 //	openings-mcp
 //
 // The --http flag switches to streamable HTTP instead. It works bare, on
-// :8080, and takes an optional address that must be attached with '='
+// 127.0.0.1:8080, and takes an optional address that must be attached with '='
 // rather than passed as a separate argument:
 //
 //	openings-mcp --http
-//	openings-mcp --http=localhost:9000
+//	openings-mcp --http=127.0.0.1:9000
 //
 // The HTTP transport exists to give one person a second way to reach the
 // same tools, not to serve several: it keeps no sessions and has no
@@ -70,7 +70,7 @@ var (
 const serverInstructions = `openings-mcp exposes job-search tools in two families: (1) per-provider tools for the job boards 104, Cake.me (Taiwan-centric), Jobindex (Denmark), Mynavi Tenshoku (Japan), Flowxtra (board-wide across every company on the Flowxtra careers platform, Europe-leaning), freehire.me (IT/tech catalogue across many company ATS boards), LinkedIn and Indeed (global), plus the careers sites of Amazon, Apple, Google, Meta, and TSMC; (2) unified company tools — search_jobs_by_company, get_filters_by_company, get_job_detail_by_company — covering thousands of companies behind one company parameter.
 
 Tool selection:
-- When the user names a specific company, prefer the most direct source for it, in this order. (1) If that company has its own tools here — amazon, apple, google, meta, tsmc — use them: they read the employer's own careers site, and none of these five is in search_jobs_by_company's roster. (2) Otherwise try search_jobs_by_company; it covers thousands of companies and its error message suggests close matches when a name isn't recognized. (3) Only if neither covers the company, try freehire: freehire_search_companies turns an approximate or misspelled name into the company_slug that freehire_search_jobs takes, and freehire crawls many ATS platforms this server has no adapter for. freehire holds a crawled snapshot of an employer's board, so never let it stand in for a first-party source that exists. (4) Fall back to the keyword boards (linkedin, indeed, 104, jobindex, mynavi, ...) last, since they search by keyword rather than by company.
+- When the user names a specific company, prefer the most direct source for it, in this order. (1) If that company has its own tools here — amazon, apple, google, meta, tsmc — use them: they read the employer's own careers site, and the unified company tools reject those five in favor of their dedicated tools. (2) Otherwise try search_jobs_by_company; it covers thousands of companies and its error message suggests close matches when a name isn't recognized. (3) Only if neither covers the company, try freehire: freehire_search_companies turns an approximate or misspelled name into the company_slug that freehire_search_jobs takes, and freehire crawls many ATS platforms this server has no adapter for. freehire holds a crawled snapshot of an employer's board, so never let it stand in for a first-party source that exists. (4) Fall back to the keyword boards (linkedin, indeed, 104, jobindex, mynavi, ...) last, since they search by keyword rather than by company.
 - When the user explicitly names a job board or careers site as the desired source (for example LinkedIn, Indeed, 104, Cake.me, Jobindex, マイナビ転職/Mynavi, Flowxtra, freehire.me, Amazon Jobs, Apple Careers, Google Careers, Meta Careers, or TSMC Careers), use that source's dedicated tools. A company name by itself is not a source selection.
 - When the user has no target in mind, offer them the provider choices; if they don't pick one, start with the job boards (104, Cake.me, LinkedIn, Indeed, Jobindex for Denmark, and Mynavi for Japan) rather than a single company's careers site.
 - search_jobs_by_company also accepts recognized public careers-page URLs from the career systems this server supports. Do not pass other careers sites; some career systems accept URLs only for companies already in the curated roster.
@@ -208,7 +208,12 @@ func runStdio(transport mcp.Transport, logger *slog.Logger, dumpCache *ats.DumpC
 }
 
 // defaultHTTPAddr is where --http listens when given no address of its own.
-const defaultHTTPAddr = ":8080"
+// Bound to loopback by default because the HTTP transport has no authentication.
+const defaultHTTPAddr = "127.0.0.1:8080"
+
+// httpShutdownTimeout bounds graceful HTTP drain on SIGINT/SIGTERM so a stalled
+// upstream request cannot hang shutdown indefinitely.
+const httpShutdownTimeout = 5 * time.Second
 
 // httpFlag backs --http, which reads as a bool that carries an optional
 // address: plain --http listens on defaultHTTPAddr, --http=:9000 on :9000,
@@ -278,7 +283,9 @@ func runHTTP(addr string, logger *slog.Logger, dumpCache *ats.DumpCache) error {
 		return httpServer.ListenAndServe()
 	}, func(error) {
 		logger.Info("shutting down HTTP server")
-		if err := httpServer.Shutdown(context.Background()); err != nil {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), httpShutdownTimeout)
+		defer cancel()
+		if err := httpServer.Shutdown(shutdownCtx); err != nil {
 			logger.Warn("HTTP shutdown failed", "error", err)
 		}
 	})

@@ -13,16 +13,6 @@ import (
 	"testing"
 
 	"github.com/amikai/openings-mcp/internal/ats"
-	"github.com/amikai/openings-mcp/internal/provider/amazon"
-	"github.com/amikai/openings-mcp/internal/provider/apple"
-	"github.com/amikai/openings-mcp/internal/provider/cake"
-	"github.com/amikai/openings-mcp/internal/provider/google"
-	"github.com/amikai/openings-mcp/internal/provider/indeed"
-	"github.com/amikai/openings-mcp/internal/provider/job104"
-	"github.com/amikai/openings-mcp/internal/provider/jobindex"
-	"github.com/amikai/openings-mcp/internal/provider/linkedin"
-	"github.com/amikai/openings-mcp/internal/provider/mynavi"
-	"github.com/amikai/openings-mcp/internal/provider/tsmc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/peterbourgon/ff/v4"
 	"github.com/stretchr/testify/assert"
@@ -88,35 +78,9 @@ func TestFlagsBeatEnvVars(t *testing.T) {
 
 func TestServerListsJobTools(t *testing.T) {
 	ctx := t.Context()
-	cAmazon, err := amazon.NewClient("https://www.amazon.jobs", amazon.WithClient(http.DefaultClient))
+	server, err := newProviderServer(slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
 	require.NoError(t, err)
-	c104, err := job104.NewClient("https://www.104.com.tw", job104.WithClient(http.DefaultClient))
-	require.NoError(t, err)
-	cApple, err := apple.NewJobsClient("https://jobs.apple.com", http.DefaultClient)
-	require.NoError(t, err)
-	cCake, err := cake.NewClient("https://api.cake.me", cake.WithClient(http.DefaultClient))
-	require.NoError(t, err)
-	cTsmc := tsmc.NewClient("https://careers.tsmc.com", http.DefaultClient)
-	cGoogle := google.NewClient("https://www.google.com/about/careers/applications", http.DefaultClient)
-	cLinkedin := linkedin.NewClient("https://www.linkedin.com", http.DefaultClient)
-	cIndeed := indeed.NewClient("https://apis.indeed.com/graphql", http.DefaultClient)
-	cJobindex := jobindex.NewClient("https://www.jobindex.dk", http.DefaultClient)
-	cMynavi := mynavi.NewClient("https://tenshoku.mynavi.jp", http.DefaultClient)
 
-	registry, err := newATSRegistry(http.DefaultClient, http.DefaultClient, nil)
-	require.NoError(t, err)
-	server := newServer(&providerClients{
-		amazon:   cAmazon,
-		job104:   c104,
-		apple:    cApple,
-		cake:     cCake,
-		tsmc:     cTsmc,
-		google:   cGoogle,
-		linkedin: cLinkedin,
-		indeed:   cIndeed,
-		jobindex: cJobindex,
-		mynavi:   cMynavi,
-	}, registry, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	client := mcp.NewClient(&mcp.Implementation{Name: "smoke", Version: "v0"}, nil)
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 	serverSession, err := server.Connect(ctx, serverTransport, nil)
@@ -129,15 +93,20 @@ func TestServerListsJobTools(t *testing.T) {
 	res, err := clientSession.ListTools(ctx, nil)
 	require.NoError(t, err)
 	got := make(map[string]*mcp.Tool, len(res.Tools))
+	gotNames := make([]string, 0, len(res.Tools))
 	for _, tool := range res.Tools {
 		got[tool.Name] = tool
+		gotNames = append(gotNames, tool.Name)
+		assertToolContract(t, got, tool.Name)
 	}
-	for _, name := range []string{
+
+	wantTools := []string{
 		"amazon_search_jobs",
 		"amazon_get_job_detail",
 		"104_search_jobs",
 		"104_get_job_detail",
 		"apple_search_jobs",
+		"apple_get_search_filters",
 		"apple_get_job_detail",
 		"cake_search_jobs",
 		"cake_get_job_detail",
@@ -149,23 +118,28 @@ func TestServerListsJobTools(t *testing.T) {
 		"linkedin_get_job_detail",
 		"indeed_search_jobs",
 		"indeed_get_job_detail",
+		"flowxtra_search_jobs",
+		"flowxtra_get_job_detail",
+		"freehire_search_jobs",
+		"freehire_get_job_facets",
+		"freehire_search_companies",
+		"freehire_get_company_detail",
+		"freehire_search_cities",
+		"freehire_get_job_detail",
 		"jobindex_search_jobs",
 		"jobindex_get_job_detail",
 		"mynavi_search_jobs",
 		"mynavi_get_job_detail",
-		"freehire_search_jobs",
-		"freehire_get_job_facets",
-		"freehire_search_companies",
-		"freehire_get_job_detail",
+		"meta_search_jobs",
+		"meta_get_search_filters",
+		"meta_get_job_detail",
 		"search_jobs_by_company",
 		"get_filters_by_company",
 		"get_job_detail_by_company",
-	} {
-		assertToolContract(t, got, name)
 	}
+	assert.ElementsMatch(t, wantTools, gotNames)
 
 	assertCompanyAndIndeedSchemas(t, got)
-
 }
 
 // assertToolContract holds every registered tool to the same baseline: hosts
@@ -557,13 +531,15 @@ func TestCompanyCollisionReport(t *testing.T) {
 // env binding makes an exported-but-empty OPENINGS_MCP_HTTP reach Set, and
 // reading that as an address would start a listener on nothing.
 func TestHTTPFlagRejectsEmptyValue(t *testing.T) {
+	assert.Equal(t, "127.0.0.1:8080", defaultHTTPAddr)
+
 	var f httpFlag
 	require.Error(t, f.Set(""))
 	assert.False(t, f.enabled)
 
 	require.NoError(t, f.Set("true"))
 	assert.True(t, f.enabled)
-	assert.Equal(t, defaultHTTPAddr, f.addr)
+	assert.Equal(t, "127.0.0.1:8080", f.addr)
 
 	require.NoError(t, f.Set(":9000"))
 	assert.True(t, f.enabled)
