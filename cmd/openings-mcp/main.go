@@ -5,11 +5,11 @@
 //	openings-mcp
 //
 // The --http flag switches to streamable HTTP instead. It works bare, on
-// :8080, and takes an optional address that must be attached with '='
+// 127.0.0.1:8080, and takes an optional address that must be attached with '='
 // rather than passed as a separate argument:
 //
 //	openings-mcp --http
-//	openings-mcp --http=localhost:9000
+//	openings-mcp --http=127.0.0.1:9000
 //
 // The HTTP transport exists to give one person a second way to reach the
 // same tools, not to serve several: it keeps no sessions and has no
@@ -208,7 +208,12 @@ func runStdio(transport mcp.Transport, logger *slog.Logger, dumpCache *ats.DumpC
 }
 
 // defaultHTTPAddr is where --http listens when given no address of its own.
-const defaultHTTPAddr = ":8080"
+// Bound to loopback by default because the HTTP transport has no authentication.
+const defaultHTTPAddr = "127.0.0.1:8080"
+
+// httpShutdownTimeout bounds graceful HTTP drain on SIGINT/SIGTERM so a stalled
+// upstream request cannot hang shutdown indefinitely.
+const httpShutdownTimeout = 5 * time.Second
 
 // httpFlag backs --http, which reads as a bool that carries an optional
 // address: plain --http listens on defaultHTTPAddr, --http=:9000 on :9000,
@@ -278,7 +283,9 @@ func runHTTP(addr string, logger *slog.Logger, dumpCache *ats.DumpCache) error {
 		return httpServer.ListenAndServe()
 	}, func(error) {
 		logger.Info("shutting down HTTP server")
-		if err := httpServer.Shutdown(context.Background()); err != nil {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), httpShutdownTimeout)
+		defer cancel()
+		if err := httpServer.Shutdown(shutdownCtx); err != nil {
 			logger.Warn("HTTP shutdown failed", "error", err)
 		}
 	})
