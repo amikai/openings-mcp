@@ -10,7 +10,7 @@ import (
 
 func jobURL(j Job) string {
 	if u, ok := j.URL.Get(); ok {
-		return u.String()
+		return u
 	}
 	return ""
 }
@@ -311,4 +311,11 @@ func TestGetJobNotFound(t *testing.T) {
 	require.ErrorAs(t, err, &sc)
 	assert.Equal(t, 404, sc.StatusCode)
 	assert.Equal(t, "not found", sc.Response.Error)
+}
+
+func TestJobDecodesEmptyURL(t *testing.T) {
+	var j Job
+	err := j.UnmarshalJSON([]byte(`{"public_slug":"test-job","title":"Engineer","company":"Acme","url":""}`))
+	require.NoError(t, err)
+	assert.Equal(t, "", jobURL(j))
 }

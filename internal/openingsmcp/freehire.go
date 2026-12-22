@@ -677,7 +677,7 @@ type freehireEnumFilters struct {
 	seniority      []freehire.SeniorityItem
 	isTech         []freehire.IsTechItem
 	aiArchetype    []freehire.AIArchetypeItem
-	reality        []freehire.RealityItem
+	reality        []freehire.RealityInlineItem
 	employmentType []freehire.EmploymentTypeItem
 	relocation     []freehire.RelocationItem
 	englishLevel   []freehire.EnglishLevelItem
@@ -707,7 +707,7 @@ func freehireParseFilters(in freehireFilters) (freehireEnumFilters, error) {
 	if f.aiArchetype, err = freehireEnums[freehire.AIArchetypeItem](in.AIArchetype, "ai_archetype"); err != nil {
 		return f, err
 	}
-	if f.reality, err = freehireEnums[freehire.RealityItem](in.Reality, "reality"); err != nil {
+	if f.reality, err = freehireEnums[freehire.RealityInlineItem](in.Reality, "reality"); err != nil {
 		return f, err
 	}
 	if f.employmentType, err = freehireEnums[freehire.EmploymentTypeItem](in.EmploymentType, "employment_type"); err != nil {
@@ -1020,7 +1020,7 @@ func freehireJobOf(j freehire.Job) freehireJob {
 		Description:   freehireText(j.Description.Or("")),
 	}
 	if u, ok := j.URL.Get(); ok {
-		out.URL = u.String()
+		out.URL = u
 	}
 	if added, ok := j.ManuallyAdded.Get(); ok {
 		out.ManuallyAdded = &added

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"net/url"
 	"testing"
 	"time"
 
@@ -85,7 +84,7 @@ func TestSearchParams(t *testing.T) {
 	assert.Equal(t, []string{"de"}, params.Countries)
 	assert.Equal(t, []string{"Berlin"}, params.Cities)
 	assert.Equal(t, []string{"backend"}, params.Role)
-	assert.Equal(t, []freehire.RealityItem{freehire.RealityItemFresh}, params.Reality)
+	assert.Equal(t, []freehire.RealityInlineItem{freehire.RealityInlineItemFresh}, params.Reality)
 	assert.Equal(t, []string{"greenhouse"}, params.Source)
 	assert.Equal(t, []string{"backend"}, params.Category)
 	assert.Equal(t, []freehire.IsTechItem{freehire.IsTechItemTech}, params.IsTech)
@@ -155,7 +154,7 @@ func TestFacetsParamsSharesFilters(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "golang", params.Q.Or(""))
 	assert.Equal(t, []string{"London"}, params.Cities)
-	assert.Equal(t, []freehire.RealityItem{freehire.RealityItemFresh}, params.Reality)
+	assert.Equal(t, []freehire.RealityInlineItem{freehire.RealityInlineItemFresh}, params.Reality)
 	assert.Equal(t, "skills,seniority", params.Facets.Or(""))
 	assert.True(t, params.Disjunctive.Or(false))
 }
@@ -203,8 +202,6 @@ func TestIgnoredParams(t *testing.T) {
 }
 
 func TestSummarize(t *testing.T) {
-	u, err := url.Parse("https://example.com/job")
-	require.NoError(t, err)
 	job := freehire.Job{
 		PublicSlug:  "golang-developer-sequoiaat-jfzun3rb",
 		Title:       "Golang Developer",
@@ -217,7 +214,7 @@ func TestSummarize(t *testing.T) {
 		Cities:      []string{"Chennai"},
 		IsTech:      freehire.NewOptJobIsTech(freehire.JobIsTechTech),
 		PostedAt:    freehire.NewOptNilDateTime(time.Date(2026, time.August, 16, 19, 35, 12, 0, time.UTC)),
-		URL:         freehire.NewOptURI(*u),
+		URL:         freehire.NewOptString("https://example.com/job"),
 	}
 	assert.Equal(t, jobJSON{
 		Slug:        "golang-developer-sequoiaat-jfzun3rb",

@@ -66,7 +66,7 @@ type AgentSearchJobsParams struct {
 	// `likely-evergreen` reads as an always-open pipeline ad. A large share of the catalogue is `stale`,
 	// so `?reality=fresh` is the cheapest quality filter available. Read the live split from
 	// `getJobFacets`.
-	Reality []RealityItem `json:",omitempty"`
+	Reality []RealityInlineItem `json:",omitempty"`
 	// Origin slug of the posting — the ATS or board it was crawled from (`greenhouse`, `workday`,
 	// `adzuna`, …). Read the live set from `getJobFacets`. Pair with `source_exclude` to avoid
 	// double-counting a board you already query directly.
@@ -283,7 +283,7 @@ func unpackAgentSearchJobsParams(packed middleware.Parameters) (params AgentSear
 			In:   "query",
 		}
 		if v, ok := packed[key]; ok {
-			params.Reality = v.([]RealityItem)
+			params.Reality = v.([]RealityInlineItem)
 		}
 	}
 	{
@@ -1521,7 +1521,7 @@ func decodeAgentSearchJobsParams(args [0]string, argsEscaped bool, r *http.Reque
 			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
 				params.Reality = nil
 				return d.DecodeArray(func(d uri.Decoder) error {
-					var paramsDotRealityVal RealityItem
+					var paramsDotRealityVal RealityInlineItem
 					if err := func() error {
 						val, err := d.DecodeValue()
 						if err != nil {
@@ -1533,7 +1533,7 @@ func decodeAgentSearchJobsParams(args [0]string, argsEscaped bool, r *http.Reque
 							return err
 						}
 
-						paramsDotRealityVal = RealityItem(c)
+						paramsDotRealityVal = RealityInlineItem(c)
 						return nil
 					}(); err != nil {
 						return err
@@ -3119,7 +3119,7 @@ type GetJobFacetsParams struct {
 	// `likely-evergreen` reads as an always-open pipeline ad. A large share of the catalogue is `stale`,
 	// so `?reality=fresh` is the cheapest quality filter available. Read the live split from
 	// `getJobFacets`.
-	Reality []RealityItem `json:",omitempty"`
+	Reality []RealityInlineItem `json:",omitempty"`
 	// Origin slug of the posting — the ATS or board it was crawled from (`greenhouse`, `workday`,
 	// `adzuna`, …). Read the live set from `getJobFacets`. Pair with `source_exclude` to avoid
 	// double-counting a board you already query directly.
@@ -3297,7 +3297,7 @@ func unpackGetJobFacetsParams(packed middleware.Parameters) (params GetJobFacets
 			In:   "query",
 		}
 		if v, ok := packed[key]; ok {
-			params.Reality = v.([]RealityItem)
+			params.Reality = v.([]RealityInlineItem)
 		}
 	}
 	{
@@ -4248,7 +4248,7 @@ func decodeGetJobFacetsParams(args [0]string, argsEscaped bool, r *http.Request)
 			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
 				params.Reality = nil
 				return d.DecodeArray(func(d uri.Decoder) error {
-					var paramsDotRealityVal RealityItem
+					var paramsDotRealityVal RealityInlineItem
 					if err := func() error {
 						val, err := d.DecodeValue()
 						if err != nil {
@@ -4260,7 +4260,7 @@ func decodeGetJobFacetsParams(args [0]string, argsEscaped bool, r *http.Request)
 							return err
 						}
 
-						paramsDotRealityVal = RealityItem(c)
+						paramsDotRealityVal = RealityInlineItem(c)
 						return nil
 					}(); err != nil {
 						return err
@@ -6608,7 +6608,7 @@ type SearchJobsParams struct {
 	// `likely-evergreen` reads as an always-open pipeline ad. A large share of the catalogue is `stale`,
 	// so `?reality=fresh` is the cheapest quality filter available. Read the live split from
 	// `getJobFacets`.
-	Reality []RealityItem `json:",omitempty"`
+	Reality []RealityInlineItem `json:",omitempty"`
 	// Origin slug of the posting — the ATS or board it was crawled from (`greenhouse`, `workday`,
 	// `adzuna`, …). Read the live set from `getJobFacets`. Pair with `source_exclude` to avoid
 	// double-counting a board you already query directly.
@@ -6816,7 +6816,7 @@ func unpackSearchJobsParams(packed middleware.Parameters) (params SearchJobsPara
 			In:   "query",
 		}
 		if v, ok := packed[key]; ok {
-			params.Reality = v.([]RealityItem)
+			params.Reality = v.([]RealityInlineItem)
 		}
 	}
 	{
@@ -7993,7 +7993,7 @@ func decodeSearchJobsParams(args [0]string, argsEscaped bool, r *http.Request) (
 			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
 				params.Reality = nil
 				return d.DecodeArray(func(d uri.Decoder) error {
-					var paramsDotRealityVal RealityItem
+					var paramsDotRealityVal RealityInlineItem
 					if err := func() error {
 						val, err := d.DecodeValue()
 						if err != nil {
@@ -8005,7 +8005,7 @@ func decodeSearchJobsParams(args [0]string, argsEscaped bool, r *http.Request) (
 							return err
 						}
 
-						paramsDotRealityVal = RealityItem(c)
+						paramsDotRealityVal = RealityInlineItem(c)
 						return nil
 					}(); err != nil {
 						return err

@@ -475,7 +475,7 @@ type enumFilters struct {
 	seniority      []freehire.SeniorityItem
 	isTech         []freehire.IsTechItem
 	aiArchetype    []freehire.AIArchetypeItem
-	reality        []freehire.RealityItem
+	reality        []freehire.RealityInlineItem
 	employmentType []freehire.EmploymentTypeItem
 	relocation     []freehire.RelocationItem
 	englishLevel   []freehire.EnglishLevelItem
@@ -505,7 +505,7 @@ func parseFilterEnums(f *filterFlags) (enumFilters, error) {
 	if e.aiArchetype, err = enumCSV[freehire.AIArchetypeItem](*f.aiArchetype, "ai-archetype"); err != nil {
 		return e, err
 	}
-	if e.reality, err = enumCSV[freehire.RealityItem](*f.reality, "reality"); err != nil {
+	if e.reality, err = enumCSV[freehire.RealityInlineItem](*f.reality, "reality"); err != nil {
 		return e, err
 	}
 	if e.employmentType, err = enumCSV[freehire.EmploymentTypeItem](*f.employmentType, "employment-type"); err != nil {
@@ -812,7 +812,7 @@ func summarize(j freehire.Job) jobJSON {
 		Description:       renderHTML(j.Description.Or("")),
 	}
 	if u, ok := j.URL.Get(); ok {
-		out.URL = u.String()
+		out.URL = u
 	}
 	if added, ok := j.ManuallyAdded.Get(); ok {
 		out.ManuallyAdded = &added

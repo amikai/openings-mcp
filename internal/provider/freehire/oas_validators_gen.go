@@ -676,7 +676,7 @@ func (s RealityClass) Validate() error {
 	}
 }
 
-func (s RealityItem) Validate() error {
+func (s RealityInlineItem) Validate() error {
 	switch s {
 	case "fresh":
 		return nil

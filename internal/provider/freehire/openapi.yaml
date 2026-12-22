@@ -1249,8 +1249,9 @@ components:
           type: string
         url:
           type: string
-          format: uri
-          description: The employer's own application URL. This is where an applicant goes.
+          description: >
+            The employer's own application URL. This is where an applicant goes.
+            Upstream occasionally emits an empty string when no direct URL is known.
         location:
           type: string
           description: The posting's own location string, verbatim and unnormalized. Filter on the geography facets instead.

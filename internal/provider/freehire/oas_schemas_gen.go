@@ -4,7 +4,6 @@ package freehire
 
 import (
 	"fmt"
-	"net/url"
 	"time"
 
 	"github.com/go-faster/errors"
@@ -1853,8 +1852,9 @@ type Job struct {
 	Title       string    `json:"title"`
 	Company     string    `json:"company"`
 	CompanySlug OptString `json:"company_slug"`
-	// The employer's own application URL. This is where an applicant goes.
-	URL OptURI `json:"url"`
+	// The employer's own application URL. This is where an applicant goes. Upstream occasionally emits an
+	// empty string when no direct URL is known.
+	URL OptString `json:"url"`
 	// The posting's own location string, verbatim and unnormalized. Filter on the geography facets
 	// instead.
 	Location OptString `json:"location"`
@@ -1921,7 +1921,7 @@ func (s *Job) GetCompanySlug() OptString {
 }
 
 // GetURL returns the value of URL.
-func (s *Job) GetURL() OptURI {
+func (s *Job) GetURL() OptString {
 	return s.URL
 }
 
@@ -2086,7 +2086,7 @@ func (s *Job) SetCompanySlug(val OptString) {
 }
 
 // SetURL sets the value of URL.
-func (s *Job) SetURL(val OptURI) {
+func (s *Job) SetURL(val OptString) {
 	s.URL = val
 }
 
@@ -3594,52 +3594,6 @@ func (o OptString) Or(d string) string {
 	return d
 }
 
-// NewOptURI returns new OptURI with value set to v.
-func NewOptURI(v url.URL) OptURI {
-	return OptURI{
-		Value: v,
-		Set:   true,
-	}
-}
-
-// OptURI is optional url.URL.
-type OptURI struct {
-	Value url.URL
-	Set   bool
-}
-
-// IsSet returns true if OptURI was set.
-func (o OptURI) IsSet() bool { return o.Set }
-
-// Reset unsets value.
-func (o *OptURI) Reset() {
-	var v url.URL
-	o.Value = v
-	o.Set = false
-}
-
-// SetTo sets value to v.
-func (o *OptURI) SetTo(v url.URL) {
-	o.Set = true
-	o.Value = v
-}
-
-// Get returns value and boolean that denotes whether value was set.
-func (o OptURI) Get() (v url.URL, ok bool) {
-	if !o.Set {
-		return v, false
-	}
-	return o.Value, true
-}
-
-// Or returns value if set, or given parameter if does not.
-func (o OptURI) Or(d url.URL) url.URL {
-	if v, ok := o.Get(); ok {
-		return v
-	}
-	return d
-}
-
 type Order string
 
 const (
@@ -3890,31 +3844,31 @@ func (s *RealityClass) UnmarshalText(data []byte) error {
 	}
 }
 
-type RealityItem string
+type RealityInlineItem string
 
 const (
-	RealityItemFresh           RealityItem = "fresh"
-	RealityItemStale           RealityItem = "stale"
-	RealityItemLikelyEvergreen RealityItem = "likely-evergreen"
+	RealityInlineItemFresh           RealityInlineItem = "fresh"
+	RealityInlineItemStale           RealityInlineItem = "stale"
+	RealityInlineItemLikelyEvergreen RealityInlineItem = "likely-evergreen"
 )
 
-// AllValues returns all RealityItem values.
-func (RealityItem) AllValues() []RealityItem {
-	return []RealityItem{
-		RealityItemFresh,
-		RealityItemStale,
-		RealityItemLikelyEvergreen,
+// AllValues returns all RealityInlineItem values.
+func (RealityInlineItem) AllValues() []RealityInlineItem {
+	return []RealityInlineItem{
+		RealityInlineItemFresh,
+		RealityInlineItemStale,
+		RealityInlineItemLikelyEvergreen,
 	}
 }
 
 // MarshalText implements encoding.TextMarshaler.
-func (s RealityItem) MarshalText() ([]byte, error) {
+func (s RealityInlineItem) MarshalText() ([]byte, error) {
 	switch s {
-	case RealityItemFresh:
+	case RealityInlineItemFresh:
 		return []byte(s), nil
-	case RealityItemStale:
+	case RealityInlineItemStale:
 		return []byte(s), nil
-	case RealityItemLikelyEvergreen:
+	case RealityInlineItemLikelyEvergreen:
 		return []byte(s), nil
 	default:
 		return nil, errors.Errorf("invalid value: %q", s)
@@ -3922,16 +3876,16 @@ func (s RealityItem) MarshalText() ([]byte, error) {
 }
 
 // UnmarshalText implements encoding.TextUnmarshaler.
-func (s *RealityItem) UnmarshalText(data []byte) error {
-	switch RealityItem(data) {
-	case RealityItemFresh:
-		*s = RealityItemFresh
+func (s *RealityInlineItem) UnmarshalText(data []byte) error {
+	switch RealityInlineItem(data) {
+	case RealityInlineItemFresh:
+		*s = RealityInlineItemFresh
 		return nil
-	case RealityItemStale:
-		*s = RealityItemStale
+	case RealityInlineItemStale:
+		*s = RealityInlineItemStale
 		return nil
-	case RealityItemLikelyEvergreen:
-		*s = RealityItemLikelyEvergreen
+	case RealityInlineItemLikelyEvergreen:
+		*s = RealityInlineItemLikelyEvergreen
 		return nil
 	default:
 		return errors.Errorf("invalid value: %q", data)

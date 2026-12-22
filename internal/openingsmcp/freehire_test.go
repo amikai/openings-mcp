@@ -522,7 +522,7 @@ func TestFreehireSearchParamsMapsEveryFilter(t *testing.T) {
 	assert.Equal(t, []freehire.IsTechItem{freehire.IsTechItemTech}, params.IsTech)
 	assert.Equal(t, []freehire.AIArchetypeItem{freehire.AIArchetypeItemAgentBuilder}, params.AiArchetype)
 	assert.Equal(t, []string{"yc", "unicorn"}, params.Collections)
-	assert.Equal(t, []freehire.RealityItem{freehire.RealityItemFresh}, params.Reality)
+	assert.Equal(t, []freehire.RealityInlineItem{freehire.RealityInlineItemFresh}, params.Reality)
 	assert.Equal(t, []string{"greenhouse", "lever"}, params.Source)
 	assert.Equal(t, []string{"stripe"}, params.CompanySlug)
 	assert.Equal(t, []freehire.EmploymentTypeItem{freehire.EmploymentTypeItemFullTime}, params.EmploymentType)
@@ -593,7 +593,7 @@ func TestFreehireFacetsParamsSharesFilters(t *testing.T) {
 	assert.Equal(t, "golang", params.Q.Or(""))
 	assert.Equal(t, []string{"London"}, params.Cities)
 	assert.Equal(t, []string{"backend"}, params.Role)
-	assert.Equal(t, []freehire.RealityItem{freehire.RealityItemFresh}, params.Reality)
+	assert.Equal(t, []freehire.RealityInlineItem{freehire.RealityInlineItemFresh}, params.Reality)
 	assert.Equal(t, 7, params.PostedWithinDays.Or(0))
 	assert.Equal(t, 100000, params.SalaryMin.Or(0))
 }
