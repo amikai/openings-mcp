@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/jaytaylor/html2text"
+
 	"github.com/amikai/openings-mcp/internal/provider/join"
 )
 
@@ -100,6 +102,12 @@ func (a *JoinAdapter) Detail(ctx context.Context, slug, jobID string) (*JobDetai
 		}
 		return nil, fmt.Errorf("join: fetch job %q for %q: %w", jobID, slug, err)
 	}
+	desc := d.Description
+	if strings.Contains(desc, "<") {
+		if text, err := html2text.FromString(desc, html2text.Options{}); err == nil {
+			desc = text
+		}
+	}
 	return &JobDetail{
 		JobID:       d.IdParam,
 		Title:       d.Title,
@@ -107,7 +115,7 @@ func (a *JoinAdapter) Detail(ctx context.Context, slug, jobID string) (*JobDetai
 		Location:    joinLocation(d.City, d.Country, d.WorkplaceType, d.RemoteType),
 		PostedAt:    joinPostedAt(d),
 		URL:         c.CareersURL() + "/" + d.IdParam,
-		Description: d.Description,
+		Description: desc,
 	}, nil
 }
 

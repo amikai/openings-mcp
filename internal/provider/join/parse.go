@@ -62,20 +62,48 @@ type nextDataCompany struct {
 	Domain string `json:"domain"`
 }
 
-// extractNextData pulls the Next.js __NEXT_DATA__ JSON blob out of an SSR
-// page. Every page this package fetches (job detail, company) embeds one;
-// its absence means the response isn't a job-ad-app page at all (a CDN
-// error page, a redirect landing somewhere unexpected, ...).
-func extractNextData(doc *goquery.Document) (*nextDataEnvelope, error) {
-	sel := doc.Find("script#__NEXT_DATA__")
-	if sel.Length() == 0 {
-		return nil, errors.New("__NEXT_DATA__ script not found: not a recognized join.com page")
+// islandPageDataEnvelope is the shape of join.com's current SSR
+// <script id="island-page-data"> JSON blob.
+type islandPageDataEnvelope struct {
+	PageData struct {
+		Job     *nextDataJob     `json:"job"`
+		Company *nextDataCompany `json:"company"`
+	} `json:"pageData"`
+}
+
+// pageState holds the extracted job and company state from either join.com's
+// current island-page-data script or its legacy __NEXT_DATA__ script.
+type pageState struct {
+	job     *nextDataJob
+	company *nextDataCompany
+}
+
+// extractPageState pulls join.com's embedded SSR state from either
+// <script id="island-page-data"> (current) or <script id="__NEXT_DATA__">
+// (legacy). The absence of both means the response isn't a recognized
+// join.com page (e.g. a CDN error page or unexpected redirect).
+func extractPageState(doc *goquery.Document) (*pageState, error) {
+	if sel := doc.Find("script#island-page-data"); sel.Length() > 0 {
+		var env islandPageDataEnvelope
+		if err := json.Unmarshal([]byte(sel.Text()), &env); err != nil {
+			return nil, fmt.Errorf("parse island-page-data: %w", err)
+		}
+		return &pageState{
+			job:     env.PageData.Job,
+			company: env.PageData.Company,
+		}, nil
 	}
-	var env nextDataEnvelope
-	if err := json.Unmarshal([]byte(sel.Text()), &env); err != nil {
-		return nil, fmt.Errorf("parse __NEXT_DATA__: %w", err)
+	if sel := doc.Find("script#__NEXT_DATA__"); sel.Length() > 0 {
+		var env nextDataEnvelope
+		if err := json.Unmarshal([]byte(sel.Text()), &env); err != nil {
+			return nil, fmt.Errorf("parse __NEXT_DATA__: %w", err)
+		}
+		return &pageState{
+			job:     env.Props.PageProps.InitialState.Job,
+			company: env.Props.PageProps.InitialState.Company,
+		}, nil
 	}
-	return &env, nil
+	return nil, errors.New("page data script (island-page-data / __NEXT_DATA__) not found: not a recognized join.com page")
 }
 
 // parseJobDetailHTML extracts the full posting from a job detail page.
@@ -83,11 +111,11 @@ func extractNextData(doc *goquery.Document) (*nextDataEnvelope, error) {
 // that parses but genuinely carries none, distinct from a 404 the caller
 // should already have handled via the HTTP status).
 func parseJobDetailHTML(doc *goquery.Document) (*JobDetail, error) {
-	env, err := extractNextData(doc)
+	state, err := extractPageState(doc)
 	if err != nil {
 		return nil, err
 	}
-	j := env.Props.PageProps.InitialState.Job
+	j := state.job
 	if j == nil {
 		return nil, errors.New("page has no job in its initial state")
 	}
@@ -147,17 +175,20 @@ func buildDescription(j *nextDataJob) string {
 	if j.Outro != "" {
 		parts = append(parts, j.Outro)
 	}
+	if len(parts) == 0 && j.Description != "" {
+		return strings.TrimSpace(j.Description)
+	}
 	return strings.Join(parts, "\n\n")
 }
 
 // parseCompanyHTML resolves a company's numeric id and canonical name from
 // its /companies/{slug} page.
 func parseCompanyHTML(doc *goquery.Document) (*Company, error) {
-	env, err := extractNextData(doc)
+	state, err := extractPageState(doc)
 	if err != nil {
 		return nil, err
 	}
-	c := env.Props.PageProps.InitialState.Company
+	c := state.company
 	if c == nil {
 		return nil, errors.New("page has no company in its initial state")
 	}
