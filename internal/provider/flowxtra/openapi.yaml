@@ -227,17 +227,17 @@ components:
         name_company:
           type: string
         city_company:
-          type: string
-          description: May be empty.
+          type: [string, "null"]
+          description: May be empty or null.
         state_company:
-          type: string
-          description: May be empty.
+          type: [string, "null"]
+          description: May be empty or null.
         country_company:
-          type: string
+          type: [string, "null"]
         logo_company:
-          type: string
+          type: [string, "null"]
         employment_types:
-          type: array
+          type: [array, "null"]
           items:
             $ref: "#/components/schemas/EmploymentType"
         urlJobApplay:

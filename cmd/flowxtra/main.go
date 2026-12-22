@@ -194,7 +194,7 @@ func summarize(j flowxtra.JobSummary) jobSummaryJSON {
 		HasID:     j.HasID,
 		Title:     j.Title,
 		Company:   j.NameCompany,
-		Location:  formatLocation(j.CityCompany, j.StateCompany, j.CountryCompany),
+		Location:  formatLocation(j.CityCompany.Or(""), j.StateCompany.Or(""), j.CountryCompany.Or("")),
 		Workplace: j.Workplace,
 		Salary:    formatSalary(j.Currency, j.MinSalary, j.MaxSalary, j.Salary, j.RateSalary),
 		PostedAt:  j.DateShare.Format(time.DateOnly),

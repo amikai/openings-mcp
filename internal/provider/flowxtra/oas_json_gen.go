@@ -1191,27 +1191,31 @@ func (s *JobSummary) encodeFields(e *jx.Encoder) {
 	}
 	{
 		e.FieldStart("city_company")
-		e.Str(s.CityCompany)
+		s.CityCompany.Encode(e)
 	}
 	{
 		e.FieldStart("state_company")
-		e.Str(s.StateCompany)
+		s.StateCompany.Encode(e)
 	}
 	{
 		e.FieldStart("country_company")
-		e.Str(s.CountryCompany)
+		s.CountryCompany.Encode(e)
 	}
 	{
 		e.FieldStart("logo_company")
-		e.Str(s.LogoCompany)
+		s.LogoCompany.Encode(e)
 	}
 	{
 		e.FieldStart("employment_types")
-		e.ArrStart()
-		for _, elem := range s.EmploymentTypes {
-			elem.Encode(e)
+		if s.EmploymentTypes == nil {
+			e.Null()
+		} else {
+			e.ArrStart()
+			for _, elem := range s.EmploymentTypes {
+				elem.Encode(e)
+			}
+			e.ArrEnd()
 		}
-		e.ArrEnd()
 	}
 	{
 		e.FieldStart("urlJobApplay")
@@ -1377,9 +1381,7 @@ func (s *JobSummary) Decode(d *jx.Decoder) error {
 		case "city_company":
 			requiredBitSet[1] |= 1 << 3
 			if err := func() error {
-				v, err := d.Str()
-				s.CityCompany = string(v)
-				if err != nil {
+				if err := s.CityCompany.Decode(d); err != nil {
 					return err
 				}
 				return nil
@@ -1389,9 +1391,7 @@ func (s *JobSummary) Decode(d *jx.Decoder) error {
 		case "state_company":
 			requiredBitSet[1] |= 1 << 4
 			if err := func() error {
-				v, err := d.Str()
-				s.StateCompany = string(v)
-				if err != nil {
+				if err := s.StateCompany.Decode(d); err != nil {
 					return err
 				}
 				return nil
@@ -1401,9 +1401,7 @@ func (s *JobSummary) Decode(d *jx.Decoder) error {
 		case "country_company":
 			requiredBitSet[1] |= 1 << 5
 			if err := func() error {
-				v, err := d.Str()
-				s.CountryCompany = string(v)
-				if err != nil {
+				if err := s.CountryCompany.Decode(d); err != nil {
 					return err
 				}
 				return nil
@@ -1413,9 +1411,7 @@ func (s *JobSummary) Decode(d *jx.Decoder) error {
 		case "logo_company":
 			requiredBitSet[1] |= 1 << 6
 			if err := func() error {
-				v, err := d.Str()
-				s.LogoCompany = string(v)
-				if err != nil {
+				if err := s.LogoCompany.Decode(d); err != nil {
 					return err
 				}
 				return nil
@@ -1425,16 +1421,24 @@ func (s *JobSummary) Decode(d *jx.Decoder) error {
 		case "employment_types":
 			requiredBitSet[1] |= 1 << 7
 			if err := func() error {
-				s.EmploymentTypes = make([]EmploymentType, 0)
-				if err := d.Arr(func(d *jx.Decoder) error {
-					var elem EmploymentType
-					if err := elem.Decode(d); err != nil {
+				switch tt := d.Next(); tt {
+				case jx.Null:
+					s.EmploymentTypes = nil
+					if err := d.Skip(); err != nil {
 						return err
 					}
-					s.EmploymentTypes = append(s.EmploymentTypes, elem)
-					return nil
-				}); err != nil {
-					return err
+				default:
+					s.EmploymentTypes = make([]EmploymentType, 0)
+					if err := d.Arr(func(d *jx.Decoder) error {
+						var elem EmploymentType
+						if err := elem.Decode(d); err != nil {
+							return err
+						}
+						s.EmploymentTypes = append(s.EmploymentTypes, elem)
+						return nil
+					}); err != nil {
+						return err
+					}
 				}
 				return nil
 			}(); err != nil {
@@ -1652,6 +1656,52 @@ func (s *NilFloat64) UnmarshalJSON(data []byte) error {
 	return s.Decode(d)
 }
 
+// Encode encodes string as json.
+func (o NilString) Encode(e *jx.Encoder) {
+	if o.Null {
+		e.Null()
+		return
+	}
+	e.Str(string(o.Value))
+}
+
+// Decode decodes string from json.
+func (o *NilString) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode NilString to nil")
+	}
+	if d.Next() == jx.Null {
+		if err := d.Null(); err != nil {
+			return err
+		}
+
+		var v string
+		o.Value = v
+		o.Null = true
+		return nil
+	}
+	o.Null = false
+	v, err := d.Str()
+	if err != nil {
+		return err
+	}
+	o.Value = string(v)
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s NilString) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *NilString) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
 // Encode implements json.Marshaler.
 func (s *NotFoundError) Encode(e *jx.Encoder) {
 	e.ObjStart()
@@ -1803,6 +1853,9 @@ func (o *OptNilCompanyOffice) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptNilCompanyOffice) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -1852,6 +1905,9 @@ func (o *OptNilNamedPlace) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptNilNamedPlace) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -1903,6 +1959,9 @@ func (o *OptNilString) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptNilString) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil

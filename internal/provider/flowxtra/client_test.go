@@ -38,10 +38,10 @@ func TestListJobs(t *testing.T) {
 	assert.True(t, first.MaxSalary.Null)
 	assert.True(t, first.Salary.Null)
 	assert.Equal(t, "year", first.RateSalary)
-	// city_company may be empty while state/country are set.
-	assert.Empty(t, first.CityCompany)
-	assert.Equal(t, "Barcelona", first.StateCompany)
-	assert.Equal(t, "Spain", first.CountryCompany)
+	// city_company may be empty or null while state/country are set.
+	assert.Empty(t, first.CityCompany.Or(""))
+	assert.Equal(t, "Barcelona", first.StateCompany.Or(""))
+	assert.Equal(t, "Spain", first.CountryCompany.Or(""))
 	require.Len(t, first.EmploymentTypes, 1)
 	assert.Equal(t, "Full-time", first.EmploymentTypes[0].Name)
 	// List rows always carry the flowxtra.com apply URL (the detail
@@ -132,4 +132,32 @@ func TestGetJobDetailNotFound(t *testing.T) {
 	require.True(t, ok, "expected *NotFoundError, got %T", res)
 	assert.False(t, notFound.Success)
 	assert.Equal(t, "Central job not found", notFound.Message)
+}
+
+func TestJobSummaryDecodesNullLocationAndEmploymentTypes(t *testing.T) {
+	var s JobSummary
+	err := s.UnmarshalJSON([]byte(`{
+		"id": 6757,
+		"has_id": "lY5N1",
+		"title": "Production Operator",
+		"workplace": "On-site",
+		"currency": "USD",
+		"date_share": "2026-09-23T22:51:55.000000Z",
+		"min_salary": 100000,
+		"max_salary": 120000,
+		"salary": null,
+		"rate_salary": "year",
+		"name_company": "Hercules Offshore",
+		"city_company": null,
+		"state_company": "Texas",
+		"country_company": "United States",
+		"logo_company": null,
+		"employment_types": null,
+		"urlJobApplay": "https://flowxtra.com/apply/lY5N1"
+	}`))
+	require.NoError(t, err)
+	assert.True(t, s.CityCompany.Null)
+	assert.True(t, s.LogoCompany.Null)
+	assert.Equal(t, "Texas", s.StateCompany.Or(""))
+	assert.Empty(t, s.EmploymentTypes)
 }

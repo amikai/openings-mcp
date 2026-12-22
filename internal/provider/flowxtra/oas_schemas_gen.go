@@ -453,12 +453,12 @@ type JobSummary struct {
 	// Salary period. Observed values: "year", "monthly", "month", "hour".
 	RateSalary  string `json:"rate_salary"`
 	NameCompany string `json:"name_company"`
-	// May be empty.
-	CityCompany string `json:"city_company"`
-	// May be empty.
-	StateCompany    string           `json:"state_company"`
-	CountryCompany  string           `json:"country_company"`
-	LogoCompany     string           `json:"logo_company"`
+	// May be empty or null.
+	CityCompany NilString `json:"city_company"`
+	// May be empty or null.
+	StateCompany    NilString        `json:"state_company"`
+	CountryCompany  NilString        `json:"country_company"`
+	LogoCompany     NilString        `json:"logo_company"`
 	EmploymentTypes []EmploymentType `json:"employment_types"`
 	// Ready-made apply URL (sic — upstream spelling), always https://flowxtra.com/apply/{has_id} on list
 	// rows.
@@ -521,22 +521,22 @@ func (s *JobSummary) GetNameCompany() string {
 }
 
 // GetCityCompany returns the value of CityCompany.
-func (s *JobSummary) GetCityCompany() string {
+func (s *JobSummary) GetCityCompany() NilString {
 	return s.CityCompany
 }
 
 // GetStateCompany returns the value of StateCompany.
-func (s *JobSummary) GetStateCompany() string {
+func (s *JobSummary) GetStateCompany() NilString {
 	return s.StateCompany
 }
 
 // GetCountryCompany returns the value of CountryCompany.
-func (s *JobSummary) GetCountryCompany() string {
+func (s *JobSummary) GetCountryCompany() NilString {
 	return s.CountryCompany
 }
 
 // GetLogoCompany returns the value of LogoCompany.
-func (s *JobSummary) GetLogoCompany() string {
+func (s *JobSummary) GetLogoCompany() NilString {
 	return s.LogoCompany
 }
 
@@ -606,22 +606,22 @@ func (s *JobSummary) SetNameCompany(val string) {
 }
 
 // SetCityCompany sets the value of CityCompany.
-func (s *JobSummary) SetCityCompany(val string) {
+func (s *JobSummary) SetCityCompany(val NilString) {
 	s.CityCompany = val
 }
 
 // SetStateCompany sets the value of StateCompany.
-func (s *JobSummary) SetStateCompany(val string) {
+func (s *JobSummary) SetStateCompany(val NilString) {
 	s.StateCompany = val
 }
 
 // SetCountryCompany sets the value of CountryCompany.
-func (s *JobSummary) SetCountryCompany(val string) {
+func (s *JobSummary) SetCountryCompany(val NilString) {
 	s.CountryCompany = val
 }
 
 // SetLogoCompany sets the value of LogoCompany.
-func (s *JobSummary) SetLogoCompany(val string) {
+func (s *JobSummary) SetLogoCompany(val NilString) {
 	s.LogoCompany = val
 }
 
@@ -737,6 +737,51 @@ func (o NilFloat64) Get() (v float64, ok bool) {
 
 // Or returns value if set, or given parameter if does not.
 func (o NilFloat64) Or(d float64) float64 {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewNilString returns new NilString with value set to v.
+func NewNilString(v string) NilString {
+	return NilString{
+		Value: v,
+	}
+}
+
+// NilString is nullable string.
+type NilString struct {
+	Value string
+	Null  bool
+}
+
+// SetTo sets value to v.
+func (o *NilString) SetTo(v string) {
+	o.Null = false
+	o.Value = v
+}
+
+// IsNull returns true if value is Null.
+func (o NilString) IsNull() bool { return o.Null }
+
+// SetToNull sets value to null.
+func (o *NilString) SetToNull() {
+	o.Null = true
+	var v string
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o NilString) Get() (v string, ok bool) {
+	if o.Null {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o NilString) Or(d string) string {
 	if v, ok := o.Get(); ok {
 		return v
 	}

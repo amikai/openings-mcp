@@ -40,6 +40,9 @@ func (c *codeRecorder) Unwrap() http.ResponseWriter {
 //
 // GET /candidate/jobs/{hasId}
 func (s *Server) handleGetJobDetailRequest(args [1]string, argsEscaped bool, w http.ResponseWriter, r *http.Request) {
+	// Set the matched route, so that instrumentation like otelhttp can use it
+	// as http.route.
+	r.Pattern = "/candidate/jobs/{hasId}"
 	statusWriter := &codeRecorder{ResponseWriter: w}
 	w = statusWriter
 	otelAttrs := []attribute.KeyValue{
@@ -138,7 +141,8 @@ func (s *Server) handleGetJobDetailRequest(args [1]string, argsEscaped bool, w h
 					In:   "path",
 				}: params.HasId,
 			},
-			Raw: r,
+			ParamsStruct: params,
+			Raw:          r,
 		}
 
 		type (
@@ -185,6 +189,9 @@ func (s *Server) handleGetJobDetailRequest(args [1]string, argsEscaped bool, w h
 //
 // GET /central/jobs
 func (s *Server) handleListJobsRequest(args [0]string, argsEscaped bool, w http.ResponseWriter, r *http.Request) {
+	// Set the matched route, so that instrumentation like otelhttp can use it
+	// as http.route.
+	r.Pattern = "/central/jobs"
 	statusWriter := &codeRecorder{ResponseWriter: w}
 	w = statusWriter
 	otelAttrs := []attribute.KeyValue{
@@ -303,7 +310,8 @@ func (s *Server) handleListJobsRequest(args [0]string, argsEscaped bool, w http.
 					In:   "query",
 				}: params.PerPage,
 			},
-			Raw: r,
+			ParamsStruct: params,
+			Raw:          r,
 		}
 
 		type (

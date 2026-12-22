@@ -163,7 +163,7 @@ func flowxtraHTTPToMCPResponse(res *flowxtra.JobListEnvelope) *flowxtraSearchOut
 		out.Data = append(out.Data, flowxtraJobSummary{
 			Title:     j.Title,
 			Company:   j.NameCompany,
-			Location:  flowxtraLocation(j.CityCompany, j.StateCompany, j.CountryCompany),
+			Location:  flowxtraLocation(j.CityCompany.Or(""), j.StateCompany.Or(""), j.CountryCompany.Or("")),
 			Workplace: j.Workplace,
 			Salary:    flowxtraSalary(j.Currency, j.MinSalary, j.MaxSalary, j.Salary, j.RateSalary),
 			PostedAt:  j.DateShare.Format("2006-01-02"),
