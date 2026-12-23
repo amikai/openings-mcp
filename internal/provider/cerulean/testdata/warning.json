@@ -1,0 +1,15 @@
+{
+  "results": [],
+  "total": 0,
+  "hasMore": false,
+  "limit": 1,
+  "offset": 0,
+  "indexBuiltAt": "2026-12-02T00:03:01Z",
+  "warnings": [
+    {
+      "code": "unknown_value",
+      "parameter": "brand",
+      "message": "No open jobs are filed under brand \"unknown-openings-mcp-brand\"."
+    }
+  ]
+}
